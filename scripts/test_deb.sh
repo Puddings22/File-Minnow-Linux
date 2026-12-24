@@ -42,6 +42,7 @@ apt-get install -y --no-install-recommends xvfb xdotool xclip imagemagick dbus-x
 python3 /tests/test_ui.py --binary /usr/bin/file-minnow --tray --output /tmp/minnow-ui-proof
 cat /tmp/minnow-ui-proof/result.json
 python3 /tests/test_search_provider.py --binary /usr/bin/file-minnow
+python3 /tests/test_login.py --binary /usr/bin/file-minnow --output /tmp/minnow-login-proof
 dpkg --remove file-minnow
 test ! -e /usr/bin/file-minnow
 test ! -e /usr/share/applications/org.fileminnow.FileMinnow.desktop
