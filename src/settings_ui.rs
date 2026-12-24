@@ -351,22 +351,26 @@ fn chosen(tree: &gtk::TreeView) -> Option<usize> {
     let (model, iter) = tree.selection().selected()?;
     model.path(&iter)?.indices().first().map(|i| *i as usize)
 }
-fn fill_roots(store: &gtk::ListStore, draft: &Settings) {
+/// Shows the draft's folders. Every change to the list may change the
+/// selection, whose handler reads the draft at once, so the labels are
+/// collected first and the draft is not borrowed while the list changes.
+fn fill_roots(store: &gtk::ListStore, draft: &RefCell<Settings>) {
+    let label = |r: &RootConfig| match &r.list {
+        Some(list) => format!(
+            "{}   (file list {})",
+            r.path.display(),
+            list.file
+                .path()
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        ),
+        None => r.path.display(),
+    };
+    let labels: Vec<String> = draft.borrow().index.roots.iter().map(label).collect();
     store.clear();
-    for r in &draft.index.roots {
-        let label = match &r.list {
-            Some(list) => format!(
-                "{}   (file list {})",
-                r.path.display(),
-                list.file
-                    .path()
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            ),
-            None => r.path.display(),
-        };
-        store.insert_with_values(None, &[(0, &label)]);
+    for label in &labels {
+        store.insert_with_values(None, &[(0, label)]);
     }
 }
 /// Asks which part of a file list's paths stands for which local folder,
@@ -518,7 +522,7 @@ fn folders(dialog: &gtk::Dialog, draft: Rc<RefCell<Settings>>, error: gtk::Label
     page.pack_start(&caption("Folders to index"), false, false, 0);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let (scroll, tree, store) = list();
-    fill_roots(&store, &draft.borrow());
+    fill_roots(&store, &draft);
     row.pack_start(&scroll, true, true, 0);
     let buttons = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let add = gtk::Button::with_label("Add Folder…");
@@ -718,14 +722,13 @@ fn folders(dialog: &gtk::Dialog, draft: Rc<RefCell<Settings>>, error: gtk::Label
             let error = error.clone();
             let tree = tree.clone();
             chooser(&dialog, "Add Folder", move |paths| {
-                let mut config = draft.borrow_mut();
                 for path in paths {
-                    if !config.index.roots.iter().any(|r| r.path.path() == path) {
-                        config.index.roots.push(RootConfig::for_folder(&path));
+                    let roots = &mut draft.borrow_mut().index.roots;
+                    if !roots.iter().any(|r| r.path.path() == path) {
+                        roots.push(RootConfig::for_folder(&path));
                     }
                 }
-                fill_roots(&store, &config);
-                drop(config);
+                fill_roots(&store, &draft);
                 error.set_text("");
                 if let Some(iter) = store.iter_first() {
                     tree.selection().select_iter(&iter);
@@ -741,12 +744,13 @@ fn folders(dialog: &gtk::Dialog, draft: Rc<RefCell<Settings>>, error: gtk::Label
         add_list.connect_clicked(move |_| {
             let (draft, store, tree) = (draft.clone(), store.clone(), tree.clone());
             add_file_list(&dialog, move |root| {
-                let mut config = draft.borrow_mut();
-                config.index.roots.retain(|r| r.path != root.path);
-                config.index.roots.push(root);
-                fill_roots(&store, &config);
-                let last = config.index.roots.len() as i32 - 1;
-                drop(config);
+                let last = {
+                    let roots = &mut draft.borrow_mut().index.roots;
+                    roots.retain(|r| r.path != root.path);
+                    roots.push(root);
+                    roots.len() as i32 - 1
+                };
+                fill_roots(&store, &draft);
                 tree.selection()
                     .select_path(&gtk::TreePath::from_indicesv(&[last]));
             });
@@ -758,10 +762,8 @@ fn folders(dialog: &gtk::Dialog, draft: Rc<RefCell<Settings>>, error: gtk::Label
         let tree = tree.clone();
         remove.connect_clicked(move |_| {
             if let Some(i) = chosen(&tree) {
-                let mut config = draft.borrow_mut();
-                config.index.roots.remove(i);
-                fill_roots(&store, &config);
-                drop(config);
+                draft.borrow_mut().index.roots.remove(i);
+                fill_roots(&store, &draft);
                 if let Some(iter) = store.iter_first() {
                     tree.selection().select_iter(&iter);
                 }

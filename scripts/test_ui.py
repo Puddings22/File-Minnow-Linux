@@ -679,6 +679,56 @@ try:
             if expected:
                 text = login_entry.read_text()
                 assert 'gui --hidden' in text and '--data-dir' in text, text
+        # Options > Folders with a folder other than the first selected: Remove
+        # and Add Folder used to abort the application (issue 4).
+        extra = [base / name for name in ('folder-a', 'folder-b', 'folder-c')]
+        for folder in extra:
+            folder.mkdir()
+        def root_paths():
+            return [root['path'] for root in request({'command': 'settings'})['settings']['index']['roots']]
+        def folders_tab(*keys):
+            """Selects the second folder, then presses keys from the list on."""
+            xdo('windowfocus', '--sync', window)
+            xdo('key', 'ctrl+comma')
+            wait_window(lambda s: s['settings_open'])
+            options_window = xdo('search', '--sync', '--onlyvisible', '--name', '^File Minnow Options$').splitlines()[0]
+            xdo('windowfocus', '--sync', options_window)
+            open_tab(options_window, 0)
+            for key in ('Tab', 'Home', 'Down', *keys):
+                xdo('key', key)
+                time.sleep(.1)
+            return options_window
+        def saved_roots(expected):
+            xdo('key', 'ctrl+Return')
+            wait_window(lambda s: not s['settings_open'])
+            deadline = time.monotonic() + 5
+            while root_paths() != expected:
+                assert time.monotonic() < deadline, f'folders: {root_paths()}, expected {expected}'
+                time.sleep(.05)
+        original = request({'command': 'settings'})['settings']
+        first_roots = root_paths()
+        original['index']['roots'] += [{**original['index']['roots'][0], 'path': str(folder)} for folder in extra[:2]]
+        assert not request({'command': 'set_settings', 'settings': original})['error']
+        options_window = folders_tab('Tab', 'Tab', 'Tab')  # Add Folder, Add File List, Remove
+        subprocess.run(['import', '-quiet', '-window', options_window, str(output / 'folders.png')], env=env, check=True)
+        xdo('key', 'space')
+        saved_roots([*first_roots, str(extra[1])])
+        options_window = folders_tab('Tab', 'space')
+        chooser = xdo('search', '--sync', '--onlyvisible', '--name', '^Add Folder$').splitlines()[0]
+        xdo('windowfocus', '--sync', chooser)
+        time.sleep(.3)
+        xdo('type', '--delay', '10', str(extra[2]))
+        time.sleep(.3)
+        xdo('key', 'Return')
+        deadline = time.monotonic() + 5
+        while subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^Add Folder$'], env=env, capture_output=True).returncode == 0:
+            assert time.monotonic() < deadline, 'the folder chooser did not close'
+            time.sleep(.05)
+        xdo('windowfocus', '--sync', options_window)
+        saved_roots([*first_roots, str(extra[1]), str(extra[2])])
+        original = request({'command': 'settings'})['settings']
+        original['index']['roots'] = [root for root in original['index']['roots'] if root['path'] in first_roots]
+        assert not request({'command': 'set_settings', 'settings': original})['error']
         preferences = request({'command': 'settings'})['settings']
         assert preferences['index']['exclude_file_types'] and 'tmp' in preferences['index']['excluded_file_types']
         preferences['index']['excluded_files'] = ['*.txt']
@@ -849,7 +899,7 @@ try:
         if args.daemon_first:
             assert daemon.poll() is None
             assert request({'command': 'status'})['status']['generation'] > 0
-        (output / 'result.json').write_text(json.dumps({'display':env['DISPLAY'],'isolated_bus':True,'initial_entries':state['entries'],'query_matches':result['search']['total'],'excluded_file_matches':filtered['search']['total'],'native_window_rendered':True,'settings_shortcut_sent':True,'settings_save_verified':True,'shortcut_recorded':'Ctrl+KP_Multiply','escape_closes_options':True,'escape_cancels_recording_only':True,'context_menu_copy_path':True,'live_update_seconds':live_update_seconds,'live_update_keeps_selection':True,**menu_checks,'default_file_types_excluded':True,'window_size_restored':True,'indexing_feedback':indexing_feedback,'single_instance_activation':True,'daemon_coexistence':args.daemon_first,'idle_sample_seconds':idle_seconds,'idle_cpu_seconds':idle_cpu_seconds,'gui_memory':gui_memory,**desktop_checks}, indent=2) + '\n')
+        (output / 'result.json').write_text(json.dumps({'display':env['DISPLAY'],'isolated_bus':True,'initial_entries':state['entries'],'query_matches':result['search']['total'],'excluded_file_matches':filtered['search']['total'],'native_window_rendered':True,'settings_shortcut_sent':True,'settings_save_verified':True,'shortcut_recorded':'Ctrl+KP_Multiply','escape_closes_options':True,'escape_cancels_recording_only':True,'context_menu_copy_path':True,'live_update_seconds':live_update_seconds,'live_update_keeps_selection':True,**menu_checks,'default_file_types_excluded':True,'folders_removed_and_added':True,'window_size_restored':True,'indexing_feedback':indexing_feedback,'single_instance_activation':True,'daemon_coexistence':args.daemon_first,'idle_sample_seconds':idle_seconds,'idle_cpu_seconds':idle_cpu_seconds,'gui_memory':gui_memory,**desktop_checks}, indent=2) + '\n')
         print('Isolated native UI smoke passed; captures are from Xvfb only.')
 finally:
     os.close(read_fd)
