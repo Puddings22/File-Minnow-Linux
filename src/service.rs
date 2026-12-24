@@ -199,6 +199,8 @@ pub struct Response {
     #[serde(default)]
     pub settings: Option<Settings>,
 }
+/// Said when a service started before an update cannot do something new.
+pub const OLDER_SERVICE: &str = "The running index service is an older version. Restart it (systemctl --user restart file-minnow.service, or file-minnow stop) to use this.";
 pub fn request(dir: &Path, request: &Request) -> Result<Response> {
     let mut stream = UnixStream::connect(crate::store::socket_path(dir, "search.sock"))
         .context("No index service is running")?;
@@ -216,7 +218,7 @@ pub fn request(dir: &Path, request: &Request) -> Result<Response> {
     if let Some(error) = &mut response.error
         && error.starts_with("unknown variant")
     {
-        *error = "The running index service is an older version. Restart it (systemctl --user restart file-minnow.service, or file-minnow stop) to use this.".into();
+        *error = OLDER_SERVICE.into();
     }
     Ok(response)
 }

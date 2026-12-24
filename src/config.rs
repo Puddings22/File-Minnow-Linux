@@ -541,6 +541,61 @@ pub struct UiConfig {
     /// Opening a folder lists it in File Minnow (`parent:` search) instead
     /// of opening the file manager.
     pub open_folders_inside: bool,
+    /// Colours of result rows (Options → Colours); the first rule whose
+    /// search matches a row counts.
+    pub color_rules: Vec<ColorRule>,
+}
+/// Rows matching a search get these colours, written `#rrggbb`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorRule {
+    pub query: String,
+    pub text: Option<String>,
+    pub background: Option<String>,
+}
+/// Red, green and blue of `#rrggbb`.
+pub fn parse_color(text: &str) -> Option<[u8; 3]> {
+    let hex = text.strip_prefix('#').filter(|h| h.len() == 6)?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let part = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
+    Some([part(0)?, part(2)?, part(4)?])
+}
+impl ColorRule {
+    /// The text colour to draw: the chosen one or, on a background of its
+    /// own, black or white, whichever reads better there (the desktop's
+    /// text colour may be close to that background).
+    pub fn text_color(&self) -> Option<[u8; 3]> {
+        self.text.as_deref().and_then(parse_color).or_else(|| {
+            let [r, g, b] = self.background_color()?.map(f64::from);
+            let light = 0.299 * r + 0.587 * g + 0.114 * b > 140.;
+            Some(if light { [0; 3] } else { [255; 3] })
+        })
+    }
+    pub fn background_color(&self) -> Option<[u8; 3]> {
+        self.background.as_deref().and_then(parse_color)
+    }
+    fn validate(&self) -> Result<()> {
+        if self.query.trim().is_empty() {
+            bail!("Each colour needs a search");
+        }
+        let query = &self.query;
+        let parsed = crate::query::Query::parse(query)
+            .map_err(|e| anyhow::anyhow!("The colour for “{query}”: {e}"))?;
+        if let Some(function) = parsed.needs_index() {
+            bail!("The colour for “{query}” cannot use {function}");
+        }
+        if self.text.is_none() && self.background.is_none() {
+            bail!("The colour for “{query}” needs a text or a background colour");
+        }
+        for color in self.text.iter().chain(&self.background) {
+            if parse_color(color).is_none() {
+                bail!("“{color}” is not a colour such as #c01c28");
+            }
+        }
+        Ok(())
+    }
 }
 /// A named search that the filter drop-down adds to whatever is typed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -565,6 +620,7 @@ impl Default for UiConfig {
             run_counts_enabled: true,
             filters: Vec::new(),
             open_folders_inside: false,
+            color_rules: Vec::new(),
         }
     }
 }
@@ -625,6 +681,12 @@ impl Settings {
                 bail!("Filter “{}” needs a search", filter.name);
             }
             crate::query::Query::parse(&filter.query)?;
+        }
+        if self.ui.color_rules.len() > 100 {
+            bail!("At most 100 colours are allowed");
+        }
+        for rule in &self.ui.color_rules {
+            rule.validate()?;
         }
         if self.bookmarks.len() > 1000 {
             bail!("At most 1000 bookmarks are allowed");
@@ -762,6 +824,38 @@ pub fn open_for_roots(roots: &[PathBuf], dir: &Path) -> Result<(ConfigStore, Set
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn colour_rules_are_checked() {
+        let check = |query: &str, text: Option<&str>, background: Option<&str>| {
+            let mut settings = Settings::default();
+            settings.ui.color_rules = vec![ColorRule {
+                query: query.into(),
+                text: text.map(Into::into),
+                background: background.map(Into::into),
+            }];
+            settings.validate().map_err(|e| e.to_string())
+        };
+        assert!(check("ext:pdf | dm:today", Some("#c01c28"), None).is_ok());
+        assert!(check("empty: !path:/tmp", None, Some("#F9F06B")).is_ok());
+        for (query, text, about) in [
+            (" ", Some("#c01c28"), "needs a search"),
+            ("ext:pdf", None, "needs a text or a background"),
+            ("ext:pdf", Some("red"), "“red” is not a colour"),
+            ("ext:pdf", Some("#c01c2é"), "is not a colour"),
+            ("ext:pdf", Some("#+01c28"), "is not a colour"),
+            // What a single file cannot tell, or only by reading it.
+            ("dupe:", Some("#c01c28"), "cannot use dupe:"),
+            ("pic: !child:x", Some("#c01c28"), "cannot use child:"),
+            ("a | content:x", Some("#c01c28"), "cannot use content:"),
+            ("regex:(", Some("#c01c28"), "“regex:(”"),
+        ] {
+            let error = check(query, text, None).unwrap_err();
+            assert!(error.contains(about), "{query}: {error}");
+        }
+        // Settings from before there were colours.
+        let old: UiConfig = serde_json::from_str(r#"{"theme": "dark"}"#).unwrap();
+        assert!(old.color_rules.is_empty());
+    }
     #[test]
     fn raw_paths_round_trip() {
         for p in [

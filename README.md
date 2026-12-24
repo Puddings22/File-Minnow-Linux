@@ -44,6 +44,8 @@ File Minnow is built for exactly that.
   also shows your file manager's custom actions (Nemo actions, Thunar custom actions,
   Dolphin service menus, Nautilus and Caja scripts). Drag results to a file manager, the
   desktop or a browser.
+- **Colours for what matters.** Give any search its own colour: PDFs in red, today's files on
+  yellow, everything over 1 GB in orange.
 - **Recent changes.** A history of what was created, deleted, changed, moved or renamed in
   your folders, including what changed while File Minnow was not running.
 - **Global hotkey and tray icon.** Press your shortcut from anywhere and start typing.

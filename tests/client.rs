@@ -1,12 +1,14 @@
 use file_minnow::{
     client::Session,
-    config::ConfigStore,
+    config::{ColorRule, ConfigStore, Settings},
     index,
     service::{self, Request, Runtime, Server},
     store,
 };
 use std::{
     fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixListener,
     time::{Duration, Instant},
 };
 #[test]
@@ -55,4 +57,42 @@ fn session_starts_service_and_shuts_down_only_its_owner() {
     drop(owner);
     assert!(!file_minnow::store::socket_path(&dir, "search.sock").exists());
     assert!(ConfigStore::for_data_dir(&dir).path.exists());
+}
+#[test]
+fn an_older_service_that_drops_a_setting_is_reported() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = store::prepare(&temp.path().join("cache")).unwrap();
+    // Answers like a service from before there were colours: it ignores
+    // settings it does not know and returns the others.
+    let listener = UnixListener::bind(store::socket_path(&dir, "search.sock")).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let mut settings = Settings::default();
+            if let Ok(Request::SetSettings { settings: new }) = serde_json::from_str(&line) {
+                settings = *new;
+                settings.ui.color_rules.clear();
+            }
+            let response = service::Response {
+                search: None,
+                status: Default::default(),
+                error: None,
+                settings: Some(settings),
+            };
+            let _ = writeln!(stream, "{}", serde_json::to_string(&response).unwrap());
+        }
+    });
+    let session = Session::connect(&[], &dir).unwrap();
+    let mut settings = session.backend.settings();
+    settings.ui.theme = "dark".into();
+    assert!(session.backend.apply_settings(settings.clone()).is_ok());
+    settings.ui.color_rules.push(ColorRule {
+        query: "ext:pdf".into(),
+        text: Some("#c01c28".into()),
+        background: None,
+    });
+    let error = session.backend.apply_settings(settings).unwrap_err();
+    assert!(error.to_string().contains("older version"), "{error}");
 }

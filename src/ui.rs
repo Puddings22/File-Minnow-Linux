@@ -367,6 +367,7 @@ pub(crate) struct App {
     hide_until_search: bool,
     /// Folded search terms of the shown results, for highlighting.
     highlight: Rc<RefCell<Vec<Vec<u8>>>>,
+    colors: Rc<RefCell<RowColors>>,
     /// Roots whose drive or share is unavailable; their rows are greyed.
     offline: Rc<RefCell<Vec<Vec<u8>>>>,
     /// Result columns in order (Name, Path, Size, Modified, Type, Created, Items).
@@ -848,6 +849,7 @@ pub fn run_with_options(roots: Vec<PathBuf>, dir: PathBuf, launch: LaunchOptions
         waiting_for_search: false,
         hide_until_search: settings.ui.hide_results_until_search,
         highlight: Rc::default(),
+        colors: Rc::default(),
         offline: Rc::default(),
         columns: Vec::new(),
         history: History::load(History::path_for(
@@ -1203,6 +1205,58 @@ const OPERATORS: &[(&str, &str)] = &[
     ("ww:", "whole words"),
     ("regex:", "regular expression"),
 ];
+/// Text and background colour of a row; None keeps the theme's.
+type RowColor = (Option<gdk::RGBA>, Option<gdk::RGBA>);
+/// The colour rules of Options → Colours. They are checked for the rows on
+/// the screen as they are drawn, each row once, so they cost the same for
+/// ten results as for ten thousand and the search does not know of them.
+#[derive(Default)]
+struct RowColors {
+    settings: Vec<config::ColorRule>,
+    rules: Vec<(crate::query::Query, RowColor)>,
+    /// By result: the index of its rule (None: no rule), once looked up.
+    rows: Vec<Option<Option<usize>>>,
+}
+impl RowColors {
+    fn new(settings: &[config::ColorRule], rows: usize) -> Self {
+        let mut colors = Self {
+            settings: settings.to_vec(),
+            ..Default::default()
+        };
+        colors.refresh(rows);
+        colors
+    }
+    /// For other results. Reads the rules again, as `dm:today` means
+    /// another day after midnight.
+    fn refresh(&mut self, rows: usize) {
+        let rgba = |[r, g, b]: [u8; 3]| {
+            let part = |c: u8| f64::from(c) / 255.;
+            gdk::RGBA::new(part(r), part(g), part(b), 1.)
+        };
+        self.rules = self
+            .settings
+            .iter()
+            .filter_map(|rule| {
+                let query = crate::query::Query::parse(&rule.query).ok()?;
+                let color = (
+                    rule.text_color().map(rgba),
+                    rule.background_color().map(rgba),
+                );
+                Some((query, color))
+            })
+            .collect();
+        self.rows = vec![None; if self.rules.is_empty() { 0 } else { rows }];
+    }
+    fn of(&mut self, row: usize, entry: &Entry) -> RowColor {
+        let rules = &self.rules;
+        let Some(known) = self.rows.get_mut(row) else {
+            return (None, None);
+        };
+        known
+            .get_or_insert_with(|| rules.iter().position(|(query, _)| query.matches(entry)))
+            .map_or((None, None), |rule| rules[rule].1)
+    }
+}
 /// Result columns: title, default width and sort key. Name is always shown.
 const COLUMNS: [(&str, i32, Sort); 8] = [
     ("Name", 300, Sort::Name),
@@ -1232,6 +1286,7 @@ fn build_columns(app: &AppRef) {
             gtk::prelude::TreeViewColumnExt::pack_start(&column, &icon, false);
             let rows = a.data.clone();
             let offline = a.offline.clone();
+            let colors = a.colors.clone();
             gtk::prelude::TreeViewColumnExt::set_cell_data_func(
                 &column,
                 &icon,
@@ -1244,6 +1299,8 @@ fn build_columns(app: &AppRef) {
                         return;
                     };
                     cell.set_property("sensitive", !is_offline(&offline.borrow(), &e.path));
+                    let (_, background) = colors.borrow_mut().of(i as usize, e);
+                    cell.set_property("cell-background-rgba", background);
                     let icon = cell.downcast_ref::<gtk::CellRendererPixbuf>().unwrap();
                     let gicon: gio::Icon = if e.kind == "folder" {
                         gio::ThemedIcon::new("folder").upcast()
@@ -1270,6 +1327,7 @@ fn build_columns(app: &AppRef) {
         let types = types.clone();
         let highlight = a.highlight.clone();
         let offline = a.offline.clone();
+        let colors = a.colors.clone();
         gtk::prelude::TreeViewColumnExt::set_cell_data_func(
             &column,
             &text,
@@ -1285,7 +1343,13 @@ fn build_columns(app: &AppRef) {
                     return;
                 };
                 // Entries of an unplugged drive are shown greyed.
-                cell.set_property("sensitive", !is_offline(&offline.borrow(), &e.path));
+                let offline = is_offline(&offline.borrow(), &e.path);
+                cell.set_property("sensitive", !offline);
+                // GTK leaves both out on selected rows. A text colour would
+                // hide the grey of an unplugged drive.
+                let (text, background) = colors.borrow_mut().of(i as usize, e);
+                cell.set_property("foreground-rgba", text.filter(|_| !offline));
+                cell.set_property("cell-background-rgba", background);
                 let value = match number {
                     0 => {
                         // Matches in bold; the Name column uses markup.
@@ -2372,6 +2436,11 @@ impl App {
             self.shown_bookmarks = settings.bookmarks.clone();
             self.refresh_completion();
         }
+        if settings.ui.color_rules != self.colors.borrow().settings {
+            let rows = self.data.borrow().as_ref().map_or(0, |r| r.entries.len());
+            *self.colors.borrow_mut() = RowColors::new(&settings.ui.color_rules, rows);
+            self.tree.queue_draw();
+        }
         if settings.ui.filters != self.shown_filters {
             let active = self.filter.active_id().map(|id| id.to_string());
             self.filter_rebuilding.set(true);
@@ -2922,6 +2991,7 @@ impl App {
                 .collect()
         };
         *self.data.borrow_mut() = Some(response);
+        self.colors.borrow_mut().refresh(length);
         self.tree.set_model(Some(&model));
         let selection = self.tree.selection();
         for row in reselect {
@@ -4076,6 +4146,44 @@ mod tests {
         }
         assert_eq!(runs.get(), 2, "the cancelled timer ran");
         drop(last);
+    }
+    #[test]
+    fn the_first_matching_colour_counts() {
+        let rule = |query: &str, text: &str, background: &str| config::ColorRule {
+            query: query.into(),
+            text: (!text.is_empty()).then(|| text.into()),
+            background: (!background.is_empty()).then(|| background.into()),
+        };
+        let rules = [
+            rule("ext:pdf report", "#ff0000", ""),
+            rule("ext:pdf", "", "#ffff00"),
+            rule("folder:", "", "#000080"),
+        ];
+        let entry = |name: &str, kind| Entry::new(format!("/d/{name}").into_bytes(), kind, 1, 0);
+        let entries = [
+            entry("report.pdf", Kind::File),
+            entry("other.pdf", Kind::File),
+            entry("report.txt", Kind::File),
+            entry("photos", Kind::Folder),
+        ];
+        let mut colors = RowColors::new(&rules, entries.len());
+        let (red, yellow) = (
+            gdk::RGBA::new(1., 0., 0., 1.),
+            gdk::RGBA::new(1., 1., 0., 1.),
+        );
+        for _ in 0..2 {
+            assert_eq!(colors.of(0, &entries[0]), (Some(red), None));
+            // Readable text on a background of its own.
+            assert_eq!(
+                colors.of(1, &entries[1]),
+                (Some(gdk::RGBA::BLACK), Some(yellow))
+            );
+            assert_eq!(colors.of(2, &entries[2]), (None, None));
+            assert_eq!(colors.of(3, &entries[3]).0, Some(gdk::RGBA::WHITE));
+        }
+        // Other results: nothing is kept from before.
+        colors.refresh(1);
+        assert_eq!(colors.of(0, &entries[2]), (None, None));
     }
     #[test]
     fn columns_added_by_an_update_start_hidden() {

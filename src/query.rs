@@ -842,6 +842,9 @@ impl View for &Entry {
     fn path(&mut self) -> &[u8] {
         &self.path
     }
+    fn empty_folder(&self) -> bool {
+        self.kind == Kind::Folder && self.items == 0
+    }
 }
 struct RowView<'a> {
     table: &'a Table,
@@ -1443,8 +1446,24 @@ impl Query {
         }
         Ok(Self(expr))
     }
+    /// Whether one entry matches, without the index: see `needs_index`.
     pub fn matches(&self, entry: &Entry) -> bool {
         self.0.matches(&mut &*entry)
+    }
+    /// A function in this query that a single entry cannot answer (or only
+    /// by reading the file), if there is one.
+    pub fn needs_index(&self) -> Option<&'static str> {
+        fn find(expr: &Expr) -> Option<&'static str> {
+            match expr {
+                Expr::And(v) | Expr::Or(v) => v.iter().find_map(find),
+                Expr::Not(x) => find(x),
+                Expr::Dupe(_) => Some("dupe:"),
+                Expr::Child { .. } => Some("child:"),
+                Expr::Content { .. } => Some("content:"),
+                _ => None,
+            }
+        }
+        find(&self.0)
     }
 }
 /// Type filters: menu label, search macro (as in Everything) and the

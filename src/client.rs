@@ -79,12 +79,20 @@ impl Backend {
     pub fn apply_settings(&self, settings: Settings) -> Result<Settings> {
         match self {
             Self::Local(h) => h.apply_settings(settings),
-            Self::Remote { .. } => self
-                .remote(Request::SetSettings {
-                    settings: Box::new(settings),
-                })?
-                .settings
-                .ok_or_else(|| anyhow::anyhow!("Service returned no settings")),
+            Self::Remote { .. } => {
+                let ui = settings.ui.clone();
+                let saved = self
+                    .remote(Request::SetSettings {
+                        settings: Box::new(settings),
+                    })?
+                    .settings
+                    .ok_or_else(|| anyhow::anyhow!("Service returned no settings"))?;
+                // It leaves out settings it does not know, without a word.
+                if saved.ui != ui {
+                    bail!("Not everything was saved. {}", service::OLDER_SERVICE);
+                }
+                Ok(saved)
+            }
         }
     }
     pub fn rescan(&self) -> Result<()> {

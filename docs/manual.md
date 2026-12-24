@@ -33,6 +33,12 @@ while no window is open; the window attaches to it automatically.
   renamed or moved file starts again, and the 5,000 most recently opened are kept.
   **Search → Clear Run Counts** forgets them, and **Options → Search** turns counting off.
 - **Highlighting.** The parts of a name that matched your search are shown in bold.
+- **Colours.** **Options → Colours** gives results that match a search a text colour, a
+  background colour or both: `ext:pdf` in red, `dm:today` on yellow, `size:>1gb` in orange.
+  When several searches match a file, the one highest in the list counts; **Move Up** and
+  **Move Down** change the order. With only a background, the text is black or white,
+  whichever is easier to read. Colours show in the list, not in the thumbnail view, and
+  selected rows keep the theme's colours. `content:`, `dupe:` and `child:` cannot be used.
 - **Type filter.** The drop-down beside the search box limits results to Audio,
   Compressed, Document, Folder, Picture or Video, followed by your own filters from
   **Options → Filters**. It combines with what you type.
@@ -200,6 +206,7 @@ Cancel discards them.
 - **Filters.** Your own entries for the drop-down beside the search box: a name and a
   search (for example `ext:psd;xcf` or `dm:today pic:`).
 - **Bookmarks.** The saved searches of the Bookmarks menu.
+- **Colours.** Colours for results that match a search (see **Colours** above).
 - **Search.** Search-as-you-type delay, the search history, counting how often files are
   opened (see **Run count** above), **Show no results until you
   type a search** (with an empty search box the list stays empty; choosing a type filter

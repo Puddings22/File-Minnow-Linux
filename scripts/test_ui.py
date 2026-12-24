@@ -146,7 +146,7 @@ try:
                 with client.makefile('rb') as response:
                     return json.loads(response.readline())
 
-        KEYBOARD_TAB, FILE_TYPES_TAB, INTERFACE_TAB = 6, 2, 7
+        FILE_TYPES_TAB, COLOURS_TAB, KEYBOARD_TAB, INTERFACE_TAB = 2, 6, 7, 8
         def open_tab(options_window, index):
             """Selects an Options tab by keyboard, independent of label widths."""
             xdo('mousemove', '--window', options_window, '40', '29', 'click', '1')
@@ -694,7 +694,7 @@ try:
             wait_window(lambda s: s['settings_open'])
             options_window = xdo('search', '--sync', '--onlyvisible', '--name', '^File Minnow Options$').splitlines()[0]
             open_tab(options_window, INTERFACE_TAB)
-            xdo('mousemove', '--window', options_window, '35', '168', 'click', '1')  # the login check box
+            xdo('mousemove', '--window', options_window, '35', '149', 'click', '1')  # the login check box
             time.sleep(.2)
             if expected:
                 subprocess.run(['import', '-quiet', '-window', options_window, str(output / 'interface.png')], env=env, check=True)
@@ -704,6 +704,42 @@ try:
             if expected:
                 text = login_entry.read_text()
                 assert 'gui --hidden' in text and '--data-dir' in text, text
+        # Options > Colours: a rule made by keyboard, then rows in its colours.
+        def color_rules():
+            return request({'command': 'settings'})['settings']['ui']['color_rules']
+        xdo('windowfocus', '--sync', window)
+        xdo('key', 'ctrl+comma')
+        wait_window(lambda s: s['settings_open'])
+        options_window = xdo('search', '--sync', '--onlyvisible', '--name', '^File Minnow Options$').splitlines()[0]
+        xdo('windowfocus', '--sync', options_window)
+        open_tab(options_window, COLOURS_TAB)
+        xdo('key', 'Tab', 'Tab', 'space')  # past the empty list: Add
+        time.sleep(.2)
+        xdo('type', '--delay', '10', 'ext:rs')
+        time.sleep(.2)
+        subprocess.run(['import', '-quiet', '-window', options_window, str(output / 'colours.png')], env=env, check=True)
+        xdo('key', 'ctrl+Return')
+        wait_window(lambda s: not s['settings_open'])
+        assert color_rules() == [{'query': 'ext:rs', 'text': '#ec3b43', 'background': None}], color_rules()
+        set_ui(color_rules=[{'query': 'invoice', 'text': None, 'background': '#00ff88'}, {'query': 'ext:pdf', 'text': '#ff0000', 'background': '#0000ff'}])
+        xdo('windowfocus', '--sync', window)
+        xdo('key', 'ctrl+l')
+        xdo('type', '--delay', '10', 'pdf | notes')
+        wait_window(lambda s: s['query'] == 'pdf | notes' and s['matches'] == 3 and s['selected_count'] == 0)
+        def row_colours():
+            """Background of each of the first rows (draft.pdf, invoice.pdf, notes.txt), right of the names."""
+            subprocess.run(['import', '-quiet', '-window', window, str(output / 'coloured-rows.png')], env=env, check=True)
+            return [subprocess.check_output(['convert', str(output / 'coloured-rows.png'), '-crop', f'1x1+280+{y}', '-depth', '8', 'txt:-'], text=True).split('#')[-1][:6] for y in (107, 130, 153)]
+        def wait_colours(expected):
+            deadline = time.monotonic() + 5
+            while (seen := row_colours()) != expected:
+                assert time.monotonic() < deadline, f'row colours: {seen}'
+                time.sleep(.1)
+        wait_colours(['0000FF', '00FF88', 'FFFFFF'])
+        set_ui(color_rules=[])
+        wait_colours(['FFFFFF'] * 3)
+        xdo('key', 'ctrl+l', 'BackSpace')
+        wait_window(lambda s: s['query'] == '')
         # Options > Folders with a folder other than the first selected: Remove
         # and Add Folder used to abort the application (issue 4).
         extra = [base / name for name in ('folder-a', 'folder-b', 'folder-c')]
@@ -924,7 +960,7 @@ try:
         if args.daemon_first:
             assert daemon.poll() is None
             assert request({'command': 'status'})['status']['generation'] > 0
-        (output / 'result.json').write_text(json.dumps({'display':env['DISPLAY'],'isolated_bus':True,'initial_entries':state['entries'],'query_matches':result['search']['total'],'excluded_file_matches':filtered['search']['total'],'native_window_rendered':True,'settings_shortcut_sent':True,'settings_save_verified':True,'shortcut_recorded':'Ctrl+KP_Multiply','escape_closes_options':True,'escape_cancels_recording_only':True,'context_menu_copy_path':True,'live_update_seconds':live_update_seconds,'live_update_keeps_selection':True,**menu_checks,'default_file_types_excluded':True,'run_counts_recorded_and_cleared':True,'folders_removed_and_added':True,'window_size_restored':True,'indexing_feedback':indexing_feedback,'single_instance_activation':True,'daemon_coexistence':args.daemon_first,'idle_sample_seconds':idle_seconds,'idle_cpu_seconds':idle_cpu_seconds,'gui_memory':gui_memory,**desktop_checks}, indent=2) + '\n')
+        (output / 'result.json').write_text(json.dumps({'display':env['DISPLAY'],'isolated_bus':True,'initial_entries':state['entries'],'query_matches':result['search']['total'],'excluded_file_matches':filtered['search']['total'],'native_window_rendered':True,'settings_shortcut_sent':True,'settings_save_verified':True,'shortcut_recorded':'Ctrl+KP_Multiply','escape_closes_options':True,'escape_cancels_recording_only':True,'context_menu_copy_path':True,'live_update_seconds':live_update_seconds,'live_update_keeps_selection':True,**menu_checks,'default_file_types_excluded':True,'run_counts_recorded_and_cleared':True,'folders_removed_and_added':True,'row_colours':True,'window_size_restored':True,'indexing_feedback':indexing_feedback,'single_instance_activation':True,'daemon_coexistence':args.daemon_first,'idle_sample_seconds':idle_seconds,'idle_cpu_seconds':idle_cpu_seconds,'gui_memory':gui_memory,**desktop_checks}, indent=2) + '\n')
         print('Isolated native UI smoke passed; captures are from Xvfb only.')
 finally:
     os.close(read_fd)

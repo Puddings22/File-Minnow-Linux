@@ -1,5 +1,5 @@
 //! Real modal GTK Options dialog. All edits are staged until Apply/OK.
-use crate::config::{self, Bookmark, Filter, RawPath, RootConfig, Schedule, Settings};
+use crate::config::{self, Bookmark, ColorRule, Filter, RawPath, RootConfig, Schedule, Settings};
 use gtk::{gdk, gio, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
@@ -103,6 +103,10 @@ impl OptionsWindow {
                 }),
             ),
             Some(&gtk::Label::new(Some("Bookmarks"))),
+        );
+        body.append_page(
+            &colors(draft.clone()),
+            Some(&gtk::Label::new(Some("Colours"))),
         );
         body.append_page(
             &keyboard(
@@ -314,6 +318,228 @@ fn named_queries(
         });
     }
     let _ = get;
+    page
+}
+/// `#rrggbb`, as the settings and GTK write it.
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+/// The list of colour rules: each row shows its search in its colours.
+fn fill_colors(store: &gtk::ListStore, rules: &[ColorRule]) {
+    store.clear();
+    for rule in rules {
+        store.insert_with_values(
+            None,
+            &[
+                (0, &rule.query),
+                (1, &rule.text_color().map(hex)),
+                (2, &rule.background_color().map(hex)),
+            ],
+        );
+    }
+}
+fn colors(draft: Rc<RefCell<Settings>>) -> gtk::Box {
+    /// Text colours for new rules, about as readable on a light theme as
+    /// on a dark one, and a background to start from.
+    const NEW: [&str; 5] = ["#ec3b43", "#2e9b50", "#3584e4", "#d46a10", "#ad5fc9"];
+    const BACKGROUND: &str = "#f9f06b";
+    let page = page();
+    page.pack_start(
+        &caption("Results that match a search are shown in its colours, for example ext:pdf in red. When several match, the one highest in the list counts."),
+        false,
+        false,
+        0,
+    );
+    // Search, text colour, background colour; the rules are in the draft.
+    let store = gtk::ListStore::new(&[
+        String::static_type(),
+        String::static_type(),
+        String::static_type(),
+    ]);
+    fill_colors(&store, &draft.borrow().ui.color_rules);
+    let tree = gtk::TreeView::with_model(&store);
+    tree.set_headers_visible(false);
+    let cell = gtk::CellRendererText::new();
+    cell.set_property("ellipsize", gtk::pango::EllipsizeMode::End);
+    let column = gtk::TreeViewColumn::new();
+    gtk::prelude::TreeViewColumnExt::pack_start(&column, &cell, true);
+    for (property, from) in [("text", 0), ("foreground", 1), ("cell-background", 2)] {
+        gtk::prelude::TreeViewColumnExt::add_attribute(&column, &cell, property, from);
+    }
+    tree.append_column(&column);
+    let scroll = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroll.set_shadow_type(gtk::ShadowType::In);
+    scroll.set_min_content_height(160);
+    scroll.add(&tree);
+    page.pack_start(&scroll, true, true, 0);
+    let grid = gtk::Grid::new();
+    grid.set_column_spacing(8);
+    grid.set_row_spacing(6);
+    let query = gtk::Entry::new();
+    query.set_placeholder_text(Some("A search, e.g. ext:pdf or size:>1gb or dm:today"));
+    query.set_hexpand(true);
+    grid.attach(&caption("Search:"), 0, 0, 1, 1);
+    grid.attach(&query, 1, 0, 1, 1);
+    let parts = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let part = |label, title| {
+        let check = gtk::CheckButton::with_label(label);
+        let button = gtk::ColorButton::new();
+        button.set_title(title);
+        button.set_size_request(64, -1);
+        button.set_margin_end(16);
+        parts.pack_start(&check, false, false, 0);
+        parts.pack_start(&button, false, false, 0);
+        (check, button)
+    };
+    let text = part("Text colour", "Text Colour");
+    let background = part("Background", "Background Colour");
+    grid.attach(&parts, 1, 1, 1, 1);
+    grid.set_sensitive(false);
+    page.pack_start(&grid, false, false, 0);
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let [add, remove, up, down] = ["Add", "Remove", "Move Up", "Move Down"].map(|label| {
+        let button = gtk::Button::with_label(label);
+        buttons.pack_start(&button, false, false, 0);
+        button
+    });
+    page.pack_start(&buttons, false, false, 0);
+    // Set while the fields are filled from the selected rule.
+    let loading = Rc::new(Cell::new(false));
+    // Shows the list again with this rule selected. The draft is not
+    // borrowed while the list changes (see `fill_roots`).
+    let show: Rc<dyn Fn(usize)> = {
+        let (draft, store, tree) = (draft.clone(), store.clone(), tree.clone());
+        Rc::new(move |select| {
+            let rules = draft.borrow().ui.color_rules.clone();
+            fill_colors(&store, &rules);
+            if !rules.is_empty() {
+                let row = gtk::TreePath::from_indicesv(&[select.min(rules.len() - 1) as i32]);
+                tree.selection().select_path(&row);
+                tree.scroll_to_cell(Some(&row), None::<&gtk::TreeViewColumn>, false, 0., 0.);
+            }
+        })
+    };
+    {
+        let (draft, loading, grid, query) =
+            (draft.clone(), loading.clone(), grid.clone(), query.clone());
+        let (text, background) = (text.clone(), background.clone());
+        let (remove, up, down) = (remove.clone(), up.clone(), down.clone());
+        let changed = move |tree: &gtk::TreeView| {
+            let at = chosen(tree);
+            let (rule, count) = {
+                let rules = &draft.borrow().ui.color_rules;
+                (at.and_then(|i| rules.get(i).cloned()), rules.len())
+            };
+            grid.set_sensitive(rule.is_some());
+            remove.set_sensitive(rule.is_some());
+            up.set_sensitive(at.is_some_and(|i| i > 0));
+            down.set_sensitive(at.is_some_and(|i| i + 1 < count));
+            let rule = rule.unwrap_or_default();
+            loading.set(true);
+            query.set_text(&rule.query);
+            for ((check, button), color, first) in [
+                (&text, &rule.text, NEW[0]),
+                (&background, &rule.background, BACKGROUND),
+            ] {
+                check.set_active(color.is_some());
+                button.set_sensitive(color.is_some());
+                // The button of an unticked colour shows what ticking gives.
+                if let Ok(color) = gdk::RGBA::parse(color.as_deref().unwrap_or(first)) {
+                    button.set_rgba(&color);
+                }
+            }
+            loading.set(false);
+        };
+        changed(&tree);
+        let tree = tree.clone();
+        tree.clone()
+            .selection()
+            .connect_changed(move |_| changed(&tree));
+    }
+    // Changes the selected rule from the fields, in the draft and the list.
+    let edit: Rc<dyn Fn()> = {
+        let (draft, store, tree) = (draft.clone(), store.clone(), tree.clone());
+        let query = query.clone();
+        let (text, background) = (text.clone(), background.clone());
+        Rc::new(move || {
+            if loading.get() {
+                return;
+            }
+            let Some((at, (_, iter))) = chosen(&tree).zip(tree.selection().selected()) else {
+                return;
+            };
+            let color = |(check, button): &(gtk::CheckButton, gtk::ColorButton)| {
+                button.set_sensitive(check.is_active());
+                let rgba = button.rgba();
+                let part = |v: f64| (v.clamp(0., 1.) * 255.).round() as u8;
+                check
+                    .is_active()
+                    .then(|| hex([rgba.red(), rgba.green(), rgba.blue()].map(part)))
+            };
+            let rule = ColorRule {
+                query: query.text().into(),
+                text: color(&text),
+                background: color(&background),
+            };
+            if let Some(old) = draft.borrow_mut().ui.color_rules.get_mut(at) {
+                *old = rule.clone();
+            }
+            store.set(
+                &iter,
+                &[
+                    (0, &rule.query),
+                    (1, &rule.text_color().map(hex)),
+                    (2, &rule.background_color().map(hex)),
+                ],
+            );
+        })
+    };
+    {
+        let edit = edit.clone();
+        query.connect_changed(move |_| edit());
+    }
+    for (check, button) in [text, background] {
+        let changed = edit.clone();
+        check.connect_toggled(move |_| changed());
+        let changed = edit.clone();
+        button.connect_color_set(move |_| changed());
+    }
+    {
+        let (draft, show) = (draft.clone(), show.clone());
+        add.connect_clicked(move |_| {
+            let last = {
+                let rules = &mut draft.borrow_mut().ui.color_rules;
+                rules.push(ColorRule {
+                    text: Some(NEW[rules.len() % NEW.len()].into()),
+                    ..Default::default()
+                });
+                rules.len() - 1
+            };
+            show(last);
+            query.grab_focus();
+        });
+    }
+    {
+        let (draft, show, tree) = (draft.clone(), show.clone(), tree.clone());
+        remove.connect_clicked(move |_| {
+            if let Some(at) = chosen(&tree) {
+                draft.borrow_mut().ui.color_rules.remove(at);
+                show(at);
+            }
+        });
+    }
+    for (button, by) in [(up, -1_isize), (down, 1)] {
+        let (draft, show, tree) = (draft.clone(), show.clone(), tree.clone());
+        button.connect_clicked(move |_| {
+            let Some(at) = chosen(&tree) else { return };
+            let to = at.wrapping_add_signed(by);
+            if to < draft.borrow().ui.color_rules.len() {
+                draft.borrow_mut().ui.color_rules.swap(at, to);
+                show(to);
+            }
+        });
+    }
     page
 }
 fn page() -> gtk::Box {
@@ -1302,7 +1528,7 @@ fn appearance(draft: Rc<RefCell<Settings>>, autostart: Rc<Cell<bool>>) -> gtk::B
             }
         });
     }
-    page.pack_start(&caption("Fonts, selection colors, buttons and dialogs use the native desktop toolkit. Animations and kinetic scrolling are disabled."),false,false,4);
+    page.pack_start(&caption("Fonts, selection colours, buttons and dialogs use the native desktop toolkit. Animations and kinetic scrolling are disabled."),false,false,4);
     let login = gtk::CheckButton::with_label("Start File Minnow at login (in the tray)");
     login.set_active(autostart.get());
     login.set_tooltip_text(Some(
