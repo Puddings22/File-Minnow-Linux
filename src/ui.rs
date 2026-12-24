@@ -124,6 +124,37 @@ fn on_screen(x: i32, y: i32, width: i32) -> bool {
     })
 }
 
+/// Runs something once, later, on the main thread; dropping it cancels
+/// that. GLib forgets a timeout when it fires, and removing it after that
+/// aborts the application, so this remembers whether it did.
+struct Timer {
+    source: Option<glib::SourceId>,
+    fired: Rc<Cell<bool>>,
+}
+impl Timer {
+    fn after(delay: Duration, action: impl FnOnce() + 'static) -> Self {
+        let fired = Rc::new(Cell::new(false));
+        let firing = fired.clone();
+        let source = glib::timeout_add_local_once(delay, move || {
+            firing.set(true);
+            action();
+        });
+        Self {
+            source: Some(source),
+            fired,
+        }
+    }
+}
+impl Drop for Timer {
+    fn drop(&mut self) {
+        if let Some(source) = self.source.take()
+            && !self.fired.get()
+        {
+            source.remove();
+        }
+    }
+}
+
 type AppRef = Rc<RefCell<App>>;
 type AppWeak = Weak<RefCell<App>>;
 #[derive(Default)]
@@ -302,7 +333,7 @@ pub(crate) struct App {
     jobs: mpsc::Sender<Job>,
     messages: async_channel::Sender<Message>,
     query_version: Arc<AtomicU64>,
-    debounce: Option<(glib::SourceId, Rc<Cell<bool>>)>,
+    debounce: Option<Timer>,
     options: Option<OptionsWindow>,
     applying: bool,
     pending: bool,
@@ -312,7 +343,7 @@ pub(crate) struct App {
     last_generation: u64,
     tray_available: bool,
     /// Set while a hidden window waits for the desktop's tray (`TRAY_WAIT`).
-    tray_wait: Option<glib::SourceId>,
+    tray_wait: Option<Timer>,
     quitting: bool,
     hide_on_ready: bool,
     shortcut_suspended: bool,
@@ -323,7 +354,7 @@ pub(crate) struct App {
     memory_path: PathBuf,
     /// Data directory, for the login entry when it is not the default.
     data_dir: PathBuf,
-    memory_timer: Option<glib::SourceId>,
+    memory_timer: Option<Timer>,
     /// Set when the window is shown from hidden; the map handler then asks
     /// the window manager for focus (see `desktop::x11_activate`).
     activate_on_map: Rc<Cell<bool>>,
@@ -352,7 +383,7 @@ pub(crate) struct App {
     paned: gtk::Paned,
     preview: PreviewPane,
     /// Debounce for loading the preview after the selection changes.
-    preview_timer: Option<glib::SourceId>,
+    preview_timer: Option<Timer>,
     /// Number of the latest preview request; older results are dropped.
     preview_id: u64,
     /// The request whose results are displayed, and the one in flight; when
@@ -381,11 +412,6 @@ pub(crate) struct App {
 impl Drop for App {
     fn drop(&mut self) {
         self.query_version.fetch_add(1, Ordering::Relaxed);
-        if let Some((timer, fired)) = self.debounce.take()
-            && !fired.get()
-        {
-            timer.remove();
-        }
     }
 }
 fn with_app(weak: &AppWeak, f: impl FnOnce(&mut App)) {
@@ -497,6 +523,9 @@ pub fn run_with_options(roots: Vec<PathBuf>, dir: PathBuf, launch: LaunchOptions
     }));
     let action = if launch.toggle {
         WindowAction::Toggle
+    } else if launch.hidden && launch.query.is_none() {
+        // Already running: nothing to do, and nothing to show.
+        WindowAction::Status
     } else {
         WindowAction::Show {
             query: launch.query.clone(),
@@ -921,6 +950,10 @@ pub fn run_with_options(roots: Vec<PathBuf>, dir: PathBuf, launch: LaunchOptions
             if hide {
                 a.hide();
             } else {
+                // The window goes away next, and its column widths and type
+                // filter with it.
+                a.record_history();
+                a.save_memory();
                 a.quitting = true;
                 gtk::main_quit();
             }
@@ -1014,8 +1047,10 @@ pub fn run_with_options(roots: Vec<PathBuf>, dir: PathBuf, launch: LaunchOptions
     gtk::main();
     {
         let mut a = app.borrow_mut();
-        a.quitting = true;
-        a.save_memory();
+        if !a.quitting {
+            a.quitting = true;
+            a.save_memory();
+        }
     }
     drop(app);
     Ok(())
@@ -2210,19 +2245,14 @@ impl App {
     }
     /// Loads the preview shortly after the selection settles.
     fn schedule_preview(&mut self) {
-        if let Some(timer) = self.preview_timer.take() {
-            timer.remove();
-        }
+        self.preview_timer = None;
         if !self.memory.preview {
             return;
         }
         let messages = self.messages.clone();
-        self.preview_timer = Some(glib::timeout_add_local_once(
-            Duration::from_millis(120),
-            move || {
-                let _ = messages.try_send(Message::LoadPreview);
-            },
-        ));
+        self.preview_timer = Some(Timer::after(Duration::from_millis(120), move || {
+            let _ = messages.try_send(Message::LoadPreview);
+        }));
     }
     fn load_preview(&mut self) {
         self.preview_timer = None;
@@ -2498,7 +2528,7 @@ impl App {
         let hidden = a.hide_on_ready || !a.window.is_visible();
         match state {
             TrayState::On => {
-                a.stop_tray_wait();
+                a.tray_wait = None;
                 if a.hide_on_ready {
                     a.hide_on_ready = false;
                     a.hide();
@@ -2507,7 +2537,7 @@ impl App {
             TrayState::Waiting => {
                 if hidden && a.tray_wait.is_none() {
                     let weak = Rc::downgrade(app);
-                    a.tray_wait = Some(glib::timeout_add_local_once(TRAY_WAIT, move || {
+                    a.tray_wait = Some(Timer::after(TRAY_WAIT, move || {
                         with_app(&weak, |a| {
                             a.tray_wait = None;
                             a.hide_on_ready = false;
@@ -2523,7 +2553,7 @@ impl App {
                 }
             }
             TrayState::Off => {
-                a.stop_tray_wait();
+                a.tray_wait = None;
                 a.hide_on_ready = false;
                 if !a.window.is_visible() {
                     a.show();
@@ -2531,11 +2561,6 @@ impl App {
             }
         }
         a.publish();
-    }
-    fn stop_tray_wait(&mut self) {
-        if let Some(wait) = self.tray_wait.take() {
-            wait.remove();
-        }
     }
     fn show(&mut self) {
         // The user wants the window now; a tray that appears later must not
@@ -2646,21 +2671,13 @@ impl App {
     }
     /// Saves the window state one second after the last change.
     fn remember(&mut self) {
-        if let Some(timer) = self.memory_timer.take() {
-            timer.remove();
-        }
         let messages = self.messages.clone();
-        self.memory_timer = Some(glib::timeout_add_local_once(
-            Duration::from_secs(1),
-            move || {
-                let _ = messages.try_send(Message::SaveWindow);
-            },
-        ));
+        self.memory_timer = Some(Timer::after(Duration::from_secs(1), move || {
+            let _ = messages.try_send(Message::SaveWindow);
+        }));
     }
     fn save_memory(&mut self) {
-        if let Some(timer) = self.memory_timer.take() {
-            timer.remove();
-        }
+        self.memory_timer = None;
         self.memory.columns = self.tree.columns().iter().map(|c| c.width()).collect();
         self.memory.sort = Some(self.sort);
         self.memory.descending = self.descending;
@@ -2705,11 +2722,7 @@ impl App {
         });
     }
     fn schedule(&mut self) {
-        if let Some((source, fired)) = self.debounce.take()
-            && !fired.get()
-        {
-            source.remove();
-        }
+        self.debounce = None;
         let id = self.query_version.fetch_add(1, Ordering::Relaxed) + 1;
         self.pending = true;
         if !self.backend.status().scanning {
@@ -2751,20 +2764,12 @@ impl App {
         let jobs = self.jobs.clone();
         let current = self.query_version.clone();
         // A one-shot debounce does not repaint or animate the window.
-        let fired = Rc::new(Cell::new(false));
-        let fired_callback = fired.clone();
-        self.debounce = Some((
-            glib::timeout_add_local_once(
-                Duration::from_millis(self.backend.settings().ui.search_delay_ms),
-                move || {
-                    fired_callback.set(true);
-                    if current.load(Ordering::Relaxed) == id {
-                        let _ = jobs.send(Job { id, request });
-                    }
-                },
-            ),
-            fired,
-        ));
+        let delay = Duration::from_millis(self.backend.settings().ui.search_delay_ms);
+        self.debounce = Some(Timer::after(delay, move || {
+            if current.load(Ordering::Relaxed) == id {
+                let _ = jobs.send(Job { id, request });
+            }
+        }));
         self.publish();
     }
     fn backend_changed(&mut self) {
@@ -4050,6 +4055,29 @@ fn info(window: &gtk::Window, title: &str, text: &str) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn timers_can_be_dropped_before_and_after_they_fire() {
+        let context = glib::MainContext::default();
+        let _owner = context.acquire().unwrap();
+        let runs = Rc::new(Cell::new(0));
+        let timer = |ms| {
+            let runs = runs.clone();
+            Timer::after(Duration::from_millis(ms), move || runs.set(runs.get() + 1))
+        };
+        let (fires, cancelled) = (timer(1), timer(2));
+        drop(cancelled);
+        while runs.get() == 0 {
+            context.iteration(true);
+        }
+        // GLib no longer knows this one.
+        drop(fires);
+        let last = timer(20);
+        while runs.get() == 1 {
+            context.iteration(true);
+        }
+        assert_eq!(runs.get(), 2, "the cancelled timer ran");
+        drop(last);
+    }
     #[test]
     fn columns_added_by_an_update_start_hidden() {
         let temp = tempfile::tempdir().unwrap();

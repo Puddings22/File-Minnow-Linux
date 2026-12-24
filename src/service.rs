@@ -210,7 +210,15 @@ pub fn request(dir: &Path, request: &Request) -> Result<Response> {
     BufReader::new(stream)
         .take(64 * 1024 * 1024)
         .read_line(&mut response)?;
-    Ok(serde_json::from_str(&response)?)
+    let mut response: Response = serde_json::from_str(&response)?;
+    // A service started before an update does not know newer requests; its
+    // own words ("unknown variant…") would not tell anyone what to do.
+    if let Some(error) = &mut response.error
+        && error.starts_with("unknown variant")
+    {
+        *error = "The running index service is an older version. Restart it (systemctl --user restart file-minnow.service, or file-minnow stop) to use this.".into();
+    }
+    Ok(response)
 }
 fn handle_client(mut stream: UnixStream, handle: &Handle) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));

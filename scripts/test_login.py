@@ -180,6 +180,10 @@ try:
             session = Session('tray-ready', base, '--hidden')
             session.wait(lambda: session.state()['tray_available'], 'tray registration')
             session.never_shown(1)
+            # Started hidden again (a restored session and the autostart
+            # entry together): the running one stays hidden.
+            subprocess.run([binary, '--data-dir', str(session.cache), 'gui', '--hidden'], env=env, check=True, timeout=10)
+            session.never_shown(1)
             # The panel restarts: the icon goes and comes back, nothing pops up.
             stop(tray)
             session.wait(lambda: not session.state()['tray_available'], 'the tray is gone')
@@ -200,6 +204,9 @@ try:
         session.close()
         session.app.wait(timeout=8)
         assert session.app.returncode == 0
+        # What closing saves is read before the window is gone.
+        saved = json.loads((session.cache / 'window.json').read_text())
+        assert len(saved['columns']) > 5 and max(saved['columns']) > 100, f'column widths lost on closing: {saved["columns"]}'
         # Started hidden: shown after the wait, or it could not be reached.
         session = Session('no-tray-hidden', base, '--hidden')
         session.never_shown(args.tray_wait - 5)
