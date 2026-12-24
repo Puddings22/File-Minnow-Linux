@@ -693,8 +693,11 @@ try:
             xdo('key', 'ctrl+comma')
             wait_window(lambda s: s['settings_open'])
             options_window = xdo('search', '--sync', '--onlyvisible', '--name', '^File Minnow Options$').splitlines()[0]
+            xdo('windowfocus', '--sync', options_window)
             open_tab(options_window, INTERFACE_TAB)
-            xdo('mousemove', '--window', options_window, '35', '149', 'click', '1')  # the login check box
+            for key in ('Tab', 'Tab', 'space'):  # past the theme: the login check box
+                xdo('key', key)
+                time.sleep(.1)
             time.sleep(.2)
             if expected:
                 subprocess.run(['import', '-quiet', '-window', options_window, str(output / 'interface.png')], env=env, check=True)
