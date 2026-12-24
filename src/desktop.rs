@@ -35,10 +35,20 @@ pub enum WindowAction {
 #[derive(Clone, Debug)]
 pub enum Event {
     Action(WindowAction),
-    TrayAvailable(bool),
+    Tray(TrayState),
     IntegrationError(String),
     HotkeyStatus(String),
     PortalActivation(Option<String>),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayState {
+    /// Turned off in the settings, or it cannot work here.
+    Off,
+    /// Wanted, but no panel offers a tray at the moment. Usual at login,
+    /// where autostart runs before the panel has loaded, and while a panel
+    /// restarts. The icon registers itself as soon as there is a tray.
+    Waiting,
+    On,
 }
 #[derive(Clone)]
 pub struct Emitter {
@@ -233,10 +243,15 @@ fn tray_icons() -> Vec<ksni::Icon> {
         })
         .collect()
 }
+/// The bus name of the service that collects tray icons for the panel.
+const TRAY_WATCHER: &str = "org.kde.StatusNotifierWatcher";
+
 struct Tray {
     emitter: Emitter,
     paused: bool,
     icons: Vec<ksni::Icon>,
+    /// Whether a panel has the icon, for `start_tray`.
+    online: Arc<AtomicBool>,
 }
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
@@ -287,12 +302,41 @@ impl ksni::Tray for Tray {
         ]
     }
     fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
-        self.emitter.emit(Event::TrayAvailable(false));
+        self.online.store(false, Ordering::Relaxed);
+        self.emitter.emit(Event::Tray(TrayState::Waiting));
         true
     }
     fn watcher_online(&self) {
-        self.emitter.emit(Event::TrayAvailable(true));
+        self.online.store(true, Ordering::Relaxed);
+        self.emitter.emit(Event::Tray(TrayState::On));
     }
+}
+/// Adds the tray icon, now or whenever a panel with a tray appears.
+fn start_tray(emitter: &Emitter, paused: bool) -> Result<ksni::blocking::Handle<Tray>> {
+    use ksni::blocking::TrayMethods;
+    let start = || -> Result<(ksni::blocking::Handle<Tray>, bool)> {
+        let online = Arc::new(AtomicBool::new(true));
+        let tray = Tray {
+            emitter: emitter.clone(),
+            paused,
+            icons: tray_icons(),
+            online: online.clone(),
+        }
+        .assume_sni_available(true)
+        .spawn()?;
+        Ok((tray, online.load(Ordering::Relaxed)))
+    };
+    let (mut tray, mut online) = start()?;
+    // The tray listens for a panel only after its first attempt failed. One
+    // that appeared in between went unnoticed, so ask once more.
+    if !online && crate::file_ops::bus_has_owner(TRAY_WATCHER) {
+        tray.shutdown();
+        (tray, online) = start()?;
+    }
+    if online {
+        emitter.emit(Event::Tray(TrayState::On));
+    }
+    Ok(tray)
 }
 pub struct Integration {
     tray: Option<ksni::blocking::Handle<Tray>>,
@@ -322,24 +366,18 @@ impl Integration {
             if let Some(tray) = self.tray.take() {
                 tray.shutdown();
             }
-            self.emitter.emit(Event::TrayAvailable(false));
             if settings.tray_enabled {
-                use ksni::blocking::TrayMethods;
-                match (Tray {
-                    emitter: self.emitter.clone(),
-                    paused: self.paused,
-                    icons: tray_icons(),
-                })
-                .spawn()
-                {
-                    Ok(tray) => {
-                        self.tray = Some(tray);
-                        self.emitter.emit(Event::TrayAvailable(true));
+                match start_tray(&self.emitter, self.paused) {
+                    Ok(tray) => self.tray = Some(tray),
+                    Err(error) => {
+                        self.emitter.emit(Event::Tray(TrayState::Off));
+                        self.emitter.emit(Event::IntegrationError(format!(
+                            "Tray unavailable: {error}. Closing the window will quit instead of hiding."
+                        )));
                     }
-                    Err(error) => self.emitter.emit(Event::IntegrationError(format!(
-                        "Tray unavailable: {error}. Closing the window will quit instead of hiding."
-                    ))),
                 }
+            } else {
+                self.emitter.emit(Event::Tray(TrayState::Off));
             }
         }
         if self.last.as_ref().map(|s| s.1.as_str()) != Some(settings.global_shortcut.as_str()) {

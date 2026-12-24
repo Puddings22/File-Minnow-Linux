@@ -3,7 +3,7 @@ use crate::{
     actions::{self, Action, Item, Script},
     client::{Backend, Session, Subscription},
     config::{self, Settings},
-    desktop::{self, Emitter, Event, Instance, Integration, WindowAction, WindowState},
+    desktop::{self, Emitter, Event, Instance, Integration, TrayState, WindowAction, WindowState},
     file_ops,
     history::History,
     index::{Entry, Kind},
@@ -159,6 +159,9 @@ struct ThumbJob {
 }
 /// Requests for thumbnails, newest last; one background thread serves them.
 type ThumbQueue = Arc<(Mutex<Vec<ThumbJob>>, std::sync::Condvar)>;
+/// How long a hidden window waits for the desktop's tray before it is shown.
+/// At login the panel usually needs a few seconds, on a slow disk more.
+const TRAY_WAIT: Duration = Duration::from_secs(30);
 /// Pixel size of grid thumbnails.
 const GRID_SIZE: i32 = 128;
 pub(crate) enum PreviewContent {
@@ -296,6 +299,8 @@ pub(crate) struct App {
     offset: usize,
     last_generation: u64,
     tray_available: bool,
+    /// Set while a hidden window waits for the desktop's tray (`TRAY_WAIT`).
+    tray_wait: Option<glib::SourceId>,
     quitting: bool,
     hide_on_ready: bool,
     shortcut_suspended: bool,
@@ -786,6 +791,7 @@ pub fn run_with_options(roots: Vec<PathBuf>, dir: PathBuf, launch: LaunchOptions
         offset: 0,
         last_generation: u64::MAX,
         tray_available: false,
+        tray_wait: None,
         quitting: false,
         hide_on_ready: launch.hidden || settings.ui.start_hidden,
         shortcut_suspended: false,
@@ -899,7 +905,7 @@ pub fn run_with_options(roots: Vec<PathBuf>, dir: PathBuf, launch: LaunchOptions
     window.connect_delete_event(move |_, _| {
         let mut hide = false;
         with_app(&target, |a| {
-            hide = !a.quitting && a.tray_available && a.backend.settings().ui.close_to_tray;
+            hide = !a.quitting && a.can_hide() && a.backend.settings().ui.close_to_tray;
             if hide {
                 a.hide();
             } else {
@@ -973,7 +979,15 @@ pub fn run_with_options(roots: Vec<PathBuf>, dir: PathBuf, launch: LaunchOptions
         let mut a = app.borrow_mut();
         a.apply_theme(&settings);
         a.integration.configure(&settings.ui);
-        a.window.show_all();
+        if a.hide_on_ready && settings.ui.tray_enabled {
+            // Stays off the screen; the tray's state decides what happens
+            // next (`tray_changed`). Only the contents are made visible.
+            if let Some(contents) = a.window.child() {
+                contents.show_all();
+            }
+        } else {
+            a.window.show_all();
+        }
         a.pager.hide();
         if a.memory.thumbnails {
             a.results.set_visible_child_name("grid");
@@ -2444,9 +2458,81 @@ impl App {
         });
         dialog.show_all();
     }
+    /// Whether a hidden window can be reached: from the tray, or because it
+    /// comes back by itself when no tray appears.
+    fn can_hide(&self) -> bool {
+        self.tray_available || self.tray_wait.is_some()
+    }
+    fn tray_changed(app: &AppRef, state: TrayState) {
+        let mut a = app.borrow_mut();
+        a.tray_available = state == TrayState::On;
+        // Meant to be out of sight: started hidden, or closed to the tray.
+        let hidden = a.hide_on_ready || !a.window.is_visible();
+        match state {
+            TrayState::On => {
+                a.stop_tray_wait();
+                if a.hide_on_ready {
+                    a.hide_on_ready = false;
+                    a.hide();
+                }
+            }
+            TrayState::Waiting => {
+                if hidden && a.tray_wait.is_none() {
+                    let weak = Rc::downgrade(app);
+                    a.tray_wait = Some(glib::timeout_add_local_once(TRAY_WAIT, move || {
+                        with_app(&weak, |a| {
+                            a.tray_wait = None;
+                            a.hide_on_ready = false;
+                            if !a.window.is_visible() {
+                                // Nobody asked for the window just now, so it
+                                // must not take the keyboard.
+                                a.window.set_focus_on_map(false);
+                                a.show_window();
+                                a.publish();
+                            }
+                        });
+                    }));
+                }
+            }
+            TrayState::Off => {
+                a.stop_tray_wait();
+                a.hide_on_ready = false;
+                if !a.window.is_visible() {
+                    a.show();
+                }
+            }
+        }
+        a.publish();
+    }
+    fn stop_tray_wait(&mut self) {
+        if let Some(wait) = self.tray_wait.take() {
+            wait.remove();
+        }
+    }
     fn show(&mut self) {
+        // The user wants the window now; a tray that appears later must not
+        // take it away again.
+        self.hide_on_ready = false;
+        self.window.set_focus_on_map(true);
         let mapped = self.window.is_mapped();
         self.activate_on_map.set(!mapped);
+        self.show_window();
+        self.window.deiconify();
+        self.window.present();
+        if mapped {
+            activate(&self.window);
+        }
+        if let Some(options) = &self.options {
+            options.dialog.present();
+        } else {
+            self.focus_search();
+        }
+        self.publish();
+    }
+    /// Puts the window on the screen, where it was last, without asking for
+    /// the focus.
+    fn show_window(&mut self) {
+        let mapped = self.window.is_mapped();
         if !mapped {
             // A hidden window is placed by the window manager like a new one
             // (top left on Muffin) unless we ask for its last position.
@@ -2470,17 +2556,6 @@ impl App {
         {
             self.pager.hide();
         }
-        self.window.deiconify();
-        self.window.present();
-        if mapped {
-            activate(&self.window);
-        }
-        if let Some(options) = &self.options {
-            options.dialog.present();
-        } else {
-            self.focus_search();
-        }
-        self.publish();
     }
     /// Whether the window is in front of the user's other windows. See
     /// `desktop::x11_focus_is_ours` for why GTK's own flag is not enough on X11.
@@ -2492,7 +2567,7 @@ impl App {
         self.window.is_active()
     }
     fn hide(&mut self) {
-        if self.tray_available {
+        if self.can_hide() {
             if let Some(options) = &self.options {
                 options.dialog.hide();
             }
@@ -2916,17 +2991,7 @@ impl App {
                                 _ => {}
                             }
                         }
-                        Event::TrayAvailable(available) => {
-                            let mut a = app.borrow_mut();
-                            a.tray_available = available;
-                            if available && a.hide_on_ready {
-                                a.hide_on_ready = false;
-                                a.hide();
-                            } else if !available && !a.window.is_visible() {
-                                a.show();
-                            }
-                            a.publish();
-                        }
+                        Event::Tray(state) => Self::tray_changed(app, state),
                         Event::IntegrationError(error) => {
                             app.borrow().status.set_tooltip_text(Some(&error));
                         }
