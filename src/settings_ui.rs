@@ -397,7 +397,7 @@ fn add_file_list(parent: &gtk::Dialog, done: impl Fn(RootConfig) + 'static) {
         let file = (response == gtk::ResponseType::Accept)
             .then(|| chooser.filename())
             .flatten();
-        chooser.close();
+        crate::desktop::close(chooser);
         let Some(file) = file else {
             return;
         };
@@ -416,7 +416,7 @@ fn add_file_list(parent: &gtk::Dialog, done: impl Fn(RootConfig) + 'static) {
                     gtk::ButtonsType::Close,
                     &format!("Cannot read {}: {e}", file.display()),
                 );
-                dialog.connect_response(|d, _| d.close());
+                dialog.connect_response(|d, _| crate::desktop::close(d));
                 dialog.show();
                 return;
             }
@@ -477,7 +477,7 @@ fn add_file_list(parent: &gtk::Dialog, done: impl Fn(RootConfig) + 'static) {
             let done = done.clone();
             move |ask, response| {
                 if response != gtk::ResponseType::Ok {
-                    ask.close();
+                    crate::desktop::close(ask);
                     return;
                 }
                 let to = std::path::PathBuf::from(to_entry.text().trim());
@@ -486,7 +486,7 @@ fn add_file_list(parent: &gtk::Dialog, done: impl Fn(RootConfig) + 'static) {
                     return;
                 }
                 done(RootConfig::for_list(&file, from_entry.text().trim(), &to));
-                ask.close();
+                crate::desktop::close(ask);
             }
         });
     });
@@ -513,7 +513,7 @@ fn chooser(parent: &gtk::Dialog, title: &str, done: impl Fn(Vec<std::path::PathB
         if r == gtk::ResponseType::Accept {
             done(d.filenames());
         }
-        d.close();
+        crate::desktop::close(d);
     });
     dialog.show_all();
 }
@@ -1420,7 +1420,7 @@ fn search_here() -> gtk::Box {
                     gtk::ButtonsType::Close,
                     &format!("Cannot change {}: {e}", manager.label()),
                 );
-                dialog.connect_response(|d, _| d.close());
+                dialog.connect_response(|d, _| crate::desktop::close(d));
                 dialog.show();
             }
         });

@@ -200,6 +200,25 @@ impl Drop for Instance {
     }
 }
 
+/// Closes a dialog for good; doing it twice is fine. GTK's own
+/// `gtk_window_close` is not: it asks the main loop to close the window but
+/// forgets an earlier request that is still waiting, which then runs on a
+/// window that is gone and crashes. Two reasons to close at the same moment
+/// are enough, such as OK having saved and Escape.
+pub fn close(dialog: &impl gtk::glib::IsA<gtk::Window>) {
+    use gtk::{glib, prelude::*};
+    let dialog = dialog.upcast_ref::<gtk::Window>();
+    dialog.hide();
+    // Not at once: this usually runs in one of the dialog's own signals.
+    let dialog = dialog.downgrade();
+    glib::idle_add_local_once(move || {
+        if let Some(dialog) = dialog.upgrade() {
+            // SAFETY: nothing uses a closed dialog again, and GTK ignores
+            // destroying a widget that is destroyed already.
+            unsafe { dialog.destroy() };
+        }
+    });
+}
 /// The application icon, rendered from `packaging/file-minnow.svg` at the
 /// usual icon sizes. PNG decoding is built into gdk-pixbuf; SVG would need
 /// librsvg, which not every distribution installs.

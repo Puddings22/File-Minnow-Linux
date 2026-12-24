@@ -1613,7 +1613,7 @@ fn build_menus(app: &AppRef, bar: &gtk::MenuBar) {
                         d.set_program_name("File Minnow");
                         d.set_version(Some(env!("CARGO_PKG_VERSION")));
                         d.set_comments(Some("Fast local file search"));
-                        d.connect_response(|d, _| d.close());
+                        d.connect_response(|d, _| desktop::close(d));
                         d.show();
                     })
                 });
@@ -2431,7 +2431,7 @@ impl App {
         let weak = Rc::downgrade(app);
         dialog.connect_response(move |dialog, response| {
             if response != gtk::ResponseType::Ok {
-                dialog.close();
+                desktop::close(dialog);
                 return;
             }
             let bookmark = config::Bookmark {
@@ -2448,7 +2448,7 @@ impl App {
                 }
             });
             match outcome {
-                Ok(()) => dialog.close(),
+                Ok(()) => desktop::close(dialog),
                 Err(e) => error.set_text(&e.to_string()),
             }
         });
@@ -2512,7 +2512,7 @@ impl App {
                     let _ = messages.send_blocking(Message::Error(report));
                 });
             }
-            dialog.close();
+            desktop::close(dialog);
         });
         dialog.show_all();
     }
@@ -3088,7 +3088,7 @@ impl App {
                             options.saved(&settings);
                         }
                         if close && let Some(options) = a.options.take() {
-                            options.dialog.close();
+                            desktop::close(&options.dialog);
                         }
                         a.backend_changed();
                     }
@@ -3253,13 +3253,12 @@ impl App {
                 }
             } else {
                 let _ = messages.try_send(Message::SuspendShortcut(false));
-                dialog.hide();
+                desktop::close(dialog);
                 with_app(&weak, |a| {
                     a.options = None;
                     a.focus_search();
                     a.publish();
                 });
-                dialog.close();
             }
         });
         options.dialog.show_all();
@@ -3304,7 +3303,7 @@ impl App {
                     }
                 });
             }
-            dialog.close();
+            desktop::close(dialog);
         });
         chooser.show_all();
     }
@@ -3434,7 +3433,7 @@ impl App {
         dialog.set_default_response(gtk::ResponseType::Ok);
         let (backend, tx) = (self.backend.clone(), self.messages.clone());
         dialog.connect_response(move |dialog, response| {
-            dialog.close();
+            desktop::close(dialog);
             if response == gtk::ResponseType::Ok {
                 let (backend, tx) = (backend.clone(), tx.clone());
                 std::thread::spawn(move || {
@@ -3473,7 +3472,7 @@ impl App {
                     }
                 }
             }
-            dialog.close();
+            desktop::close(dialog);
         });
         dialog.show_all();
     }
@@ -3601,7 +3600,7 @@ impl App {
         let tx = self.messages.clone();
         dialog.connect_response(move |dialog, response| {
             if response != gtk::ResponseType::Ok {
-                dialog.close();
+                desktop::close(dialog);
                 return;
             }
             match file_ops::rename(&path, &entry.text()) {
@@ -3612,7 +3611,7 @@ impl App {
                             error: None,
                         }));
                     }
-                    dialog.close()
+                    desktop::close(dialog)
                 }
                 Err(e) => error.set_text(&e.to_string()),
             }
@@ -3640,7 +3639,7 @@ impl App {
             dialog.set_default_response(gtk::ResponseType::Ok);
             let tx = self.messages.clone();
             dialog.connect_response(move |dialog, response| {
-                dialog.close();
+                desktop::close(dialog);
                 if response == gtk::ResponseType::Ok {
                     trash_paths(paths.clone(), tx.clone());
                 }
@@ -4046,7 +4045,7 @@ fn info(window: &gtk::Window, title: &str, text: &str) {
             text,
         );
         dialog.set_title(title);
-        dialog.connect_response(|d, _| d.close());
+        dialog.connect_response(|d, _| desktop::close(d));
         dialog.show_all();
     }
 }

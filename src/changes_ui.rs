@@ -172,7 +172,7 @@ impl ChangesWindow {
         }
         window.connect_key_press_event(|window, event| {
             if event.keyval() == gtk::gdk::keys::constants::Escape {
-                window.close();
+                crate::desktop::close(window);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed

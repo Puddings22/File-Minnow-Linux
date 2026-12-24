@@ -304,7 +304,7 @@ pub fn show(
             }
             rename(changes);
         }
-        dialog.close();
+        crate::desktop::close(dialog);
     });
     dialog.show_all();
     refresh();
