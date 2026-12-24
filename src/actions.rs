@@ -1323,7 +1323,11 @@ mod tests {
             .unwrap();
             std::fs::write(dir.join("notes.txt"), "").unwrap();
         }
-        // SAFETY: this is the only test that reads or writes these variables.
+        // Other tests in this process need the desktop's file types: let GLib
+        // read its data folders now, once, before they point elsewhere.
+        assert!(!crate::file_ops::guess_type(std::path::Path::new("a.pdf")).1);
+        // SAFETY: this is the only test that sets these variables, and GLib
+        // has read them.
         unsafe {
             std::env::set_var("XDG_DATA_HOME", &user);
             std::env::set_var("XDG_DATA_DIRS", &system);

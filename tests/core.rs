@@ -630,9 +630,10 @@ fn duplicates_by_name_size_and_contents() {
         found("dupe:name;size").is_empty(),
         "empty files have no size to compare"
     );
-    // Duplicates among the other terms' results only.
-    assert_eq!(found("dupe:size !b/"), ["a/x.bin", "c/z.bin"]);
-    assert!(found("dupe:content path:a/").is_empty());
+    // Duplicates among the other terms' results only. (The temporary folder's
+    // random name may end in "a" or "b", so the terms name its parent too.)
+    assert_eq!(found("dupe:size !files/b/"), ["a/x.bin", "c/z.bin"]);
+    assert!(found("dupe:content path:files/a/").is_empty());
     assert!(Query::parse("dupe:colour").is_err());
 }
 
