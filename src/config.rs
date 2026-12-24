@@ -533,6 +533,8 @@ pub struct UiConfig {
     pub history_enabled: bool,
     pub history_days: u32,
     pub history_limit: usize,
+    /// Count how often files are opened through File Minnow (`run_counts`).
+    pub run_counts_enabled: bool,
     /// User-defined type filters (Options → Filters), shown after the
     /// built-in ones beside the search box.
     pub filters: Vec<Filter>,
@@ -560,6 +562,7 @@ impl Default for UiConfig {
             history_enabled: true,
             history_days: 90,
             history_limit: 200,
+            run_counts_enabled: true,
             filters: Vec::new(),
             open_folders_inside: false,
         }

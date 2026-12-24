@@ -367,6 +367,31 @@ try:
             while file_manager_calls() != [('ShowItemProperties', [target.as_uri()]), ('ShowItems', [target.as_uri()])]:
                 assert time.monotonic() < deadline, f'file manager calls: {file_manager_calls()}'
                 time.sleep(.05)
+        # Opening files counted them (Open and Open With, not the folder).
+        def most_used():
+            found = request({'command': 'search', 'query': 'file:', 'sort': 'RunCount', 'descending': True, 'limit': 10, 'offset': 0})['search']
+            return bytes(found['entries'][0]['path']).decode(), found.get('counts', [])
+        opened_times = 2 if args.confined else 1
+        deadline = time.monotonic() + 5
+        while (most_used()[1] or [0])[:2] != [opened_times, 0]:
+            assert time.monotonic() < deadline, f'run counts: {most_used()}'
+            time.sleep(.05)
+        assert most_used()[0] == str(target), most_used()
+        # Search > Clear Run Counts asks, then forgets them.
+        xdo('windowfocus', '--sync', window)
+        xdo('key', 'alt+s')
+        time.sleep(.4)
+        xdo('key', 'u')
+        question = xdo('search', '--sync', '--onlyvisible', '--name', '^Clear Run Counts$').splitlines()[0]
+        xdo('windowfocus', '--sync', question)
+        xdo('key', 'Return')
+        deadline = time.monotonic() + 5
+        while most_used()[1]:
+            assert time.monotonic() < deadline, f'run counts not cleared: {most_used()}'
+            time.sleep(.05)
+        xdo('windowfocus', '--sync', window)
+        xdo('mousemove', '--window', window, '150', '107', 'click', '1')
+        wait_window(lambda s: s['selected_count'] == 1)
         # Ctrl+C puts the file itself on the clipboard (pastes in Nemo) and its path as text.
         xdo('key', 'ctrl+c')
         time.sleep(.2)
@@ -524,10 +549,10 @@ try:
         exported = export_path.read_text().splitlines()
         assert exported[0] == 'Name,Path,Size,Modified,Created,Type' and len(exported) == 3, exported
         assert any(line.startswith('draft.pdf,') for line in exported) and all(',file' in line for line in exported[1:]), exported
-        # View menu: Preview Pane on, Items and Created columns on; all remembered.
+        # View menu: Preview Pane on; Run count, Items and Created columns on; all remembered.
         xdo('windowfocus', '--sync', window)
         xdo('mousemove', '--window', window, '150', '107', 'click', '1')
-        for keys in [['End', 'Up'], ['End', 'Up', 'Up'], ['End', 'Up', 'Up', 'Up']]:
+        for keys in [['End', *['Up'] * steps] for steps in range(1, 5)]:
             xdo('key', 'alt+v')
             time.sleep(.4)
             xdo('key', *keys, 'Return')
@@ -536,7 +561,7 @@ try:
         while True:
             saved = json.loads(memory_file.read_text()) if memory_file.exists() else {}
             hidden = saved.get('hidden_columns', ['Created'])
-            if saved.get('preview') is True and 'Created' not in hidden and 'Items' not in hidden:
+            if saved.get('preview') is True and not hidden:
                 break
             assert time.monotonic() < deadline, f'view settings not saved: {saved}'
             time.sleep(.1)
@@ -899,7 +924,7 @@ try:
         if args.daemon_first:
             assert daemon.poll() is None
             assert request({'command': 'status'})['status']['generation'] > 0
-        (output / 'result.json').write_text(json.dumps({'display':env['DISPLAY'],'isolated_bus':True,'initial_entries':state['entries'],'query_matches':result['search']['total'],'excluded_file_matches':filtered['search']['total'],'native_window_rendered':True,'settings_shortcut_sent':True,'settings_save_verified':True,'shortcut_recorded':'Ctrl+KP_Multiply','escape_closes_options':True,'escape_cancels_recording_only':True,'context_menu_copy_path':True,'live_update_seconds':live_update_seconds,'live_update_keeps_selection':True,**menu_checks,'default_file_types_excluded':True,'folders_removed_and_added':True,'window_size_restored':True,'indexing_feedback':indexing_feedback,'single_instance_activation':True,'daemon_coexistence':args.daemon_first,'idle_sample_seconds':idle_seconds,'idle_cpu_seconds':idle_cpu_seconds,'gui_memory':gui_memory,**desktop_checks}, indent=2) + '\n')
+        (output / 'result.json').write_text(json.dumps({'display':env['DISPLAY'],'isolated_bus':True,'initial_entries':state['entries'],'query_matches':result['search']['total'],'excluded_file_matches':filtered['search']['total'],'native_window_rendered':True,'settings_shortcut_sent':True,'settings_save_verified':True,'shortcut_recorded':'Ctrl+KP_Multiply','escape_closes_options':True,'escape_cancels_recording_only':True,'context_menu_copy_path':True,'live_update_seconds':live_update_seconds,'live_update_keeps_selection':True,**menu_checks,'default_file_types_excluded':True,'run_counts_recorded_and_cleared':True,'folders_removed_and_added':True,'window_size_restored':True,'indexing_feedback':indexing_feedback,'single_instance_activation':True,'daemon_coexistence':args.daemon_first,'idle_sample_seconds':idle_seconds,'idle_cpu_seconds':idle_cpu_seconds,'gui_memory':gui_memory,**desktop_checks}, indent=2) + '\n')
         print('Isolated native UI smoke passed; captures are from Xvfb only.')
 finally:
     os.close(read_fd)

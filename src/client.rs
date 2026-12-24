@@ -99,16 +99,24 @@ impl Backend {
             Self::Remote { .. } => self.remote(Request::Pause { paused: value }).map(|_| ()),
         }
     }
-    /// Records files opened or launched through the app. The index service
-    /// owns the counters; a disconnected service is not the user's problem
-    /// at open time, so failures are dropped.
-    pub fn record_runs(&self, paths: &[PathBuf]) {
+    /// Counts files opened through the application. Writes a file or asks
+    /// the index service, so not for the main thread.
+    pub fn record_runs(&self, paths: Vec<config::RawPath>) -> Result<()> {
         match self {
-            Self::Local(h) => h.record_runs(paths),
-            Self::Remote { .. } => {
-                let paths = paths.iter().map(|p| config::RawPath::new(p)).collect();
-                let _ = self.remote(Request::RecordRuns { paths });
+            Self::Local(h) => {
+                h.record_runs(&paths);
+                Ok(())
             }
+            Self::Remote { .. } => self.remote(Request::RecordRuns { paths }).map(|_| ()),
+        }
+    }
+    pub fn clear_runs(&self) -> Result<()> {
+        match self {
+            Self::Local(h) => {
+                h.counts.clear();
+                Ok(())
+            }
+            Self::Remote { .. } => self.remote(Request::ClearRuns).map(|_| ()),
         }
     }
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) -> Subscription {

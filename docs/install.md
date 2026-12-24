@@ -107,8 +107,10 @@ A confined snap works differently from the package:
 Choose one of these, or neither:
 
 - **Window in the tray at login.** Tick **Options → Interface → Start File Minnow at login**.
-  This writes `~/.config/autostart/file-minnow.desktop`, which starts `file-minnow gui --hidden`;
-  without a working tray the window stays visible. Untick it to remove the entry.
+  This writes `~/.config/autostart/file-minnow.desktop`, which starts `file-minnow gui --hidden`.
+  The window stays hidden while the panel is still loading, and the icon appears once the
+  panel is ready. If there is no tray after 30 seconds, the window is shown. Untick it to
+  remove the entry.
 - **Background index service.** The package installs a systemd *user* unit but does not
   enable it. Enable it with `systemctl --user enable --now file-minnow.service`; the window
   attaches to it when opened. Without systemd, start `file-minnow daemon` with your

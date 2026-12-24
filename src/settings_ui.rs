@@ -1080,6 +1080,16 @@ fn search(draft: Rc<RefCell<Settings>>) -> gtk::Box {
         history.connect_toggled(move |b| d.borrow_mut().ui.history_enabled = b.is_active());
     }
     page.pack_start(&history, false, false, 6);
+    let runs = gtk::CheckButton::with_label("Count how often files are opened (Run count column)");
+    runs.set_active(draft.borrow().ui.run_counts_enabled);
+    runs.set_tooltip_text(Some(
+        "Only files opened from File Minnow are counted, and the counts stay on this computer. The View menu shows the column; Search → Clear Run Counts forgets the counts.",
+    ));
+    {
+        let d = draft.clone();
+        runs.connect_toggled(move |b| d.borrow_mut().ui.run_counts_enabled = b.is_active());
+    }
+    page.pack_start(&runs, false, false, 6);
     let empty = gtk::CheckButton::with_label("Show no results until you type a search");
     empty.set_active(draft.borrow().ui.hide_results_until_search);
     empty.set_tooltip_text(Some(

@@ -27,6 +27,7 @@ python3 scripts/test_ui.py --xvfb /path/to/Xvfb            # window, search, opt
 python3 scripts/test_ui.py --xvfb /path/to/Xvfb --tray     # tray, global shortcut, close to tray
 python3 scripts/test_ui.py --xvfb /path/to/Xvfb --tray --portal --daemon-first
 python3 scripts/test_ui.py --xvfb /path/to/Xvfb --confined  # as a snap: portals for open, show, trash
+python3 scripts/test_login.py --xvfb /path/to/Xvfb         # started hidden before the tray, without one
 python3 scripts/test_focus.py --xvfb /path/to/Xvfb         # focus with Muffin as window manager
 python3 scripts/test_search_provider.py                     # GNOME Shell and KRunner search over D-Bus
 ```

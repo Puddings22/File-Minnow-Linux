@@ -1,5 +1,7 @@
 use file_minnow::{
+    config::RawPath,
     query::SearchRequest,
+    run_counts::RunCounts,
     service::{self, Request},
     store,
 };
@@ -44,6 +46,26 @@ fn cli_and_daemon_end_to_end() {
         .unwrap();
     assert!(output.status.success());
     assert!(output.stdout.ends_with(b"invoice.pdf\0"));
+    // Run counts are read from their file when no daemon is asked.
+    let paths = Command::new(bin)
+        .arg("--data-dir")
+        .arg(&cache)
+        .arg("paths")
+        .output()
+        .unwrap();
+    let paths: serde_json::Value = serde_json::from_slice(&paths.stdout).unwrap();
+    let settings = std::path::PathBuf::from(paths["settings"].as_str().unwrap());
+    RunCounts::load(RunCounts::path_for(&settings))
+        .record(&[RawPath::new(&root.join("notes.txt"))]);
+    let output = Command::new(bin)
+        .arg("--data-dir")
+        .arg(&cache)
+        .args(["search", "file:", "--sort", "run-count", "--descending"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let first = output.stdout.split(|b| *b == b'\n').next().unwrap();
+    assert!(first.ends_with(b"notes.txt"));
     // Every match as an Everything file list, readable again.
     let output = Command::new(bin)
         .arg("--data-dir")

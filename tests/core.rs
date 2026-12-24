@@ -1,4 +1,5 @@
 use file_minnow::{
+    config,
     index::{self, Entry},
     query::{self, Query, SearchRequest, Sort},
     service, store,
@@ -172,40 +173,47 @@ fn deterministic_pagination_and_cancellation() {
 #[test]
 fn run_count_sort_and_page_counts() {
     let s = index::Snapshot {
-        entries: file_minnow::table::Table::from_entries(vec![e("c"), e("a"), e("b")]),
+        entries: file_minnow::table::Table::from_entries(
+            ["c.txt", "a.txt", "b.txt", "d.txt", "e.pdf"]
+                .map(e)
+                .to_vec(),
+        ),
         generation: 1,
         ..Default::default()
     };
     let temp = tempfile::tempdir().unwrap();
     let counts = file_minnow::run_counts::RunCounts::load(temp.path().join("run_counts.json"));
-    for _ in 0..3 {
-        counts.record(std::path::Path::new("/fixture/c"));
-    }
-    counts.record(std::path::Path::new("/fixture/a"));
-    let req = SearchRequest {
-        sort: Sort::RunCount,
-        descending: true,
-        limit: 10,
-        ..Default::default()
+    let opened = |name: &str| config::RawPath(format!("/fixture/{name}").into_bytes());
+    let run = |query: &str, descending, offset, limit, with: bool| {
+        let request = SearchRequest {
+            query: query.into(),
+            sort: Sort::RunCount,
+            descending,
+            limit,
+            offset,
+        };
+        let r = query::search(&s, &request, None, with.then_some(&counts)).unwrap();
+        let names: String = r.entries.iter().map(|x| x.name()[0] as char).collect();
+        (names, r.counts, r.total)
     };
-    let r = query::search(&s, &req, None, Some(&counts)).unwrap();
-    assert_eq!(r.total, 3);
-    // Most-used first; the never-used row keeps path (row) order.
-    let names: Vec<Vec<u8>> = r.entries.iter().map(|x| x.name().to_vec()).collect();
-    assert_eq!(names, [b"c".to_vec(), b"a".to_vec(), b"b".to_vec()]);
-    assert_eq!(r.counts, vec![3, 1, 0]);
-    // Ascending: the never-used row comes first.
-    let req = SearchRequest {
-        sort: Sort::RunCount,
-        descending: false,
-        limit: 10,
-        ..Default::default()
-    };
-    let r = query::search(&s, &req, None, Some(&counts)).unwrap();
-    assert_eq!(r.counts, vec![0, 1, 3]);
-    // Without a counter store the page carries no counts.
-    let r = query::search(&s, &req, None, None).unwrap();
-    assert!(r.counts.is_empty());
+    // Nothing opened yet: path order, and no counts to send.
+    assert_eq!(run("", false, 0, 10, true), ("abcde".into(), vec![], 5));
+    counts.record(&[opened("d.txt"), opened("b.txt"), opened("deleted.txt")]);
+    counts.record(&[opened("d.txt"), opened("e.pdf")]);
+    counts.record(&[opened("d.txt")]);
+    let up = run("", false, 0, 10, true);
+    assert_eq!(up, ("acbed".into(), vec![0, 0, 1, 1, 3], 5));
+    let down = run("", true, 0, 10, true);
+    assert_eq!(down, ("debca".into(), vec![3, 1, 1, 0, 0], 5));
+    // Pages continue each other, also across the end of the counted files.
+    let pages: String = (0..5).map(|i| run("", true, i, 1, true).0).collect();
+    assert_eq!(pages, "debca");
+    assert_eq!(run("", true, 2, 2, true), ("bc".into(), vec![1, 0], 5));
+    // Counted files that do not match are left out.
+    let filtered = run("ext:txt", true, 0, 10, true);
+    assert_eq!(filtered, ("dbca".into(), vec![3, 1, 0, 0], 4));
+    // Without the counts: path order.
+    assert_eq!(run("", false, 0, 10, false), ("abcde".into(), vec![], 5));
 }
 #[test]
 fn everything_style_functions_and_folding() {

@@ -91,7 +91,7 @@ pub struct Handle {
     pub state: Shared,
     settings: Arc<RwLock<Settings>>,
     config: ConfigStore,
-    /// Files opened or launched through the app, kept beside the settings.
+    /// How often files were opened through the application.
     pub counts: Arc<crate::run_counts::RunCounts>,
     commands: mpsc::SyncSender<Command>,
     wake: thread::Thread,
@@ -101,9 +101,11 @@ pub struct Handle {
     interrupt: Arc<AtomicBool>,
 }
 impl Handle {
-    /// Records opens or launches, one increment per path.
-    pub fn record_runs(&self, paths: &[std::path::PathBuf]) {
-        self.counts.record_all(paths);
+    /// Counts opened files, unless the user turned that off.
+    pub fn record_runs(&self, paths: &[crate::config::RawPath]) {
+        if self.settings.read().unwrap().ui.run_counts_enabled {
+            self.counts.record(paths);
+        }
     }
     fn send(&self, command: Command) -> Result<()> {
         self.commands.send(command).context("Indexer has stopped")?;

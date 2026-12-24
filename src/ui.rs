@@ -50,6 +50,9 @@ struct WindowMemory {
     /// Saved after the Items column existed; older states get it hidden.
     #[serde(default)]
     knows_items: bool,
+    /// The same for the Run count column.
+    #[serde(default)]
+    knows_run_count: bool,
     /// Results shown as thumbnails (View > Thumbnails).
     #[serde(default)]
     thumbnails: bool,
@@ -73,6 +76,7 @@ impl Default for WindowMemory {
             preview: false,
             preview_width: 320,
             knows_items: true,
+            knows_run_count: true,
             thumbnails: false,
         }
     }
@@ -89,9 +93,14 @@ impl WindowMemory {
             .filter(|bytes| bytes.len() < 64 * 1024)
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        if !memory.knows_items {
-            memory.hidden_columns.push("Items".into());
-            memory.knows_items = true;
+        for (known, title) in [
+            (&mut memory.knows_items, "Items"),
+            (&mut memory.knows_run_count, "Run count"),
+        ] {
+            if !*known && !memory.hidden_columns.iter().any(|h| h == title) {
+                memory.hidden_columns.push(title.into());
+            }
+            *known = true;
         }
         memory
     }
@@ -149,8 +158,9 @@ pub(crate) enum Message {
     Undone(Result<String, String>),
     /// A thumbnail for the grid: its generation, result index and pixels.
     Thumbnail(u64, u32, PreviewContent),
-    /// Run counts were just recorded off-thread; refresh the visible results.
-    RunsRecorded,
+    /// These files were opened and their run counts went up by one.
+    RunsRecorded(Vec<config::RawPath>),
+    RunsCleared(Result<(), String>),
 }
 /// A thumbnail the grid asks for.
 struct ThumbJob {
@@ -1266,8 +1276,7 @@ fn build_columns(app: &AppRef) {
                         Kind::Folder => count(e.items as usize),
                         _ => String::new(),
                     },
-                    // Times the file was opened or launched through the app.
-                    // Blank when never used or when results carry no counters.
+                    // Blank for files never opened from here.
                     _ => match r.counts.get(i as usize) {
                         Some(c) if *c > 0 => count(*c as usize),
                         _ => String::new(),
@@ -1523,6 +1532,10 @@ fn build_menus(app: &AppRef, bar: &gtk::MenuBar) {
                         submenu.append(&label);
                     }
                     submenu.show_all();
+                });
+                let t = w.clone();
+                item(&menu, "Clear R_un Counts…", move || {
+                    with_app(&t, |a| a.clear_runs())
                 });
                 item(&menu, "Clear Search _History", move || {
                     with_app(&w, |a| {
@@ -3032,7 +3045,14 @@ impl App {
                 }
             }
             Message::Backend => app.borrow_mut().backend_changed(),
-            Message::RunsRecorded => app.borrow_mut().schedule(),
+            Message::RunsRecorded(paths) => app.borrow_mut().count_shown(&paths),
+            Message::RunsCleared(result) => {
+                let mut a = app.borrow_mut();
+                match result {
+                    Ok(()) => a.schedule(),
+                    Err(e) => a.error(&format!("Cannot clear the run counts: {e}")),
+                }
+            }
             Message::Search(id, result) => {
                 let mut a = app.borrow_mut();
                 if id != a.query_version.load(Ordering::Relaxed) {
@@ -3368,11 +3388,57 @@ impl App {
         let paths = self.selected_paths();
         match file_ops::launch(info, &paths, self.launch_context().as_ref()) {
             Ok(()) => {
-                self.backend.record_runs(&paths);
-                self.schedule();
+                let (backend, tx) = (self.backend.clone(), self.messages.clone());
+                std::thread::spawn(move || count_runs(&backend, &paths, &tx));
             }
             Err(e) => self.error(&format!("Cannot start {}: {e}", info.display_name())),
         }
+    }
+    /// Counts opened files in the results on screen. The search does not run
+    /// again (it may read file contents), unless its order depends on them.
+    fn count_shown(&mut self, opened: &[config::RawPath]) {
+        if self.sort == Sort::RunCount {
+            self.schedule();
+            return;
+        }
+        if let Some(response) = self.data.borrow_mut().as_mut() {
+            let SearchResponse {
+                entries, counts, ..
+            } = response;
+            counts.resize(entries.len(), 0);
+            for (entry, count) in entries.iter().zip(counts) {
+                let runs = opened.iter().filter(|p| *p.0 == *entry.path).count();
+                *count = count.saturating_add(runs as u32);
+            }
+        }
+        self.tree.queue_draw();
+    }
+    fn clear_runs(&mut self) {
+        let dialog = gtk::MessageDialog::new(
+            Some(&self.window),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            gtk::MessageType::Question,
+            gtk::ButtonsType::None,
+            "Forget how often files were opened?",
+        );
+        dialog.set_title("Clear Run Counts");
+        dialog.add_buttons(&[
+            ("Cancel", gtk::ResponseType::Cancel),
+            ("Clear", gtk::ResponseType::Ok),
+        ]);
+        dialog.set_default_response(gtk::ResponseType::Ok);
+        let (backend, tx) = (self.backend.clone(), self.messages.clone());
+        dialog.connect_response(move |dialog, response| {
+            dialog.close();
+            if response == gtk::ResponseType::Ok {
+                let (backend, tx) = (backend.clone(), tx.clone());
+                std::thread::spawn(move || {
+                    let result = backend.clear_runs().map_err(|e| format!("{e:#}"));
+                    let _ = tx.send_blocking(Message::RunsCleared(result));
+                });
+            }
+        });
+        dialog.show_all();
     }
     fn choose_application(&mut self) {
         let Some(path) = self.selected_paths().into_iter().next() else {
@@ -3393,8 +3459,9 @@ impl App {
             {
                 match file_ops::launch(&info, std::slice::from_ref(&path), context.as_ref()) {
                     Ok(()) => {
-                        backend.record_runs(std::slice::from_ref(&path));
-                        let _ = messages.try_send(Message::RunsRecorded);
+                        let (backend, tx) = (backend.clone(), messages.clone());
+                        let paths = vec![path.clone()];
+                        std::thread::spawn(move || count_runs(&backend, &paths, &tx));
                     }
                     Err(e) => {
                         status.set_text(&format!("Cannot start {}: {e}", info.display_name()));
@@ -3431,9 +3498,9 @@ impl App {
         let tx = self.messages.clone();
         let backend = self.backend.clone();
         std::thread::spawn(move || {
-            let mut recorded = false;
-            for path in paths.iter().take(20) {
-                if let Err(e) = file_ops::portal(action, path) {
+            let mut opened = Vec::new();
+            for path in paths.into_iter().take(20) {
+                if let Err(e) = file_ops::portal(action, &path) {
                     let _ = tx.send_blocking(Message::Error(format!(
                         "Cannot open {}: {e}",
                         path.display()
@@ -3441,13 +3508,10 @@ impl App {
                     break;
                 }
                 if matches!(action, file_ops::Portal::Open | file_ops::Portal::OpenWith) {
-                    backend.record_runs(std::slice::from_ref(path));
-                    recorded = true;
+                    opened.push(path);
                 }
             }
-            if recorded {
-                let _ = tx.send_blocking(Message::RunsRecorded);
-            }
+            count_runs(&backend, &opened, &tx);
         });
     }
     fn terminal_here(&mut self) {
@@ -3898,7 +3962,7 @@ fn open_paths(
     backend: Backend,
 ) {
     std::thread::spawn(move || {
-        let mut recorded = false;
+        let mut opened = Vec::new();
         for mut path in paths {
             if parent && let Some(p) = path.parent() {
                 path = p.to_path_buf();
@@ -3917,10 +3981,7 @@ fn open_paths(
                     }
                 });
             match result {
-                Ok(()) if !parent => {
-                    backend.record_runs(std::slice::from_ref(&path));
-                    recorded = true;
-                }
+                Ok(()) if !parent => opened.push(path),
                 Ok(()) => {}
                 Err(error) => {
                     let _ = tx.send_blocking(Message::Error(format!(
@@ -3930,10 +3991,20 @@ fn open_paths(
                 }
             }
         }
-        if recorded {
-            let _ = tx.send_blocking(Message::RunsRecorded);
-        }
+        count_runs(&backend, &opened, &tx);
     });
+}
+/// Counts files that were just opened, unless the user turned that off. The
+/// files are open already, so a failure is not worth a message. Writes a
+/// file or asks the index service: not for the main thread.
+fn count_runs(backend: &Backend, opened: &[PathBuf], tx: &async_channel::Sender<Message>) {
+    if opened.is_empty() || !backend.settings().ui.run_counts_enabled {
+        return;
+    }
+    let paths: Vec<_> = opened.iter().map(|p| config::RawPath::new(p)).collect();
+    if backend.record_runs(paths.clone()).is_ok() {
+        let _ = tx.send_blocking(Message::RunsRecorded(paths));
+    }
 }
 /// Moves entries to the Trash off the main thread; the index follows
 /// through the folder watcher.
@@ -3972,5 +4043,28 @@ fn info(window: &gtk::Window, title: &str, text: &str) {
         dialog.set_title(title);
         dialog.connect_response(|d, _| d.close());
         dialog.show_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_added_by_an_update_start_hidden() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("window.json");
+        let hidden = |json: &str| {
+            std::fs::write(&path, json).unwrap();
+            WindowMemory::load(&path).hidden_columns
+        };
+        // Saved by 0.9.0, with Created switched on.
+        let old = r#"{"hidden_columns": ["Items"], "knows_items": true}"#;
+        assert_eq!(hidden(old), ["Items", "Run count"]);
+        assert_eq!(hidden(r#"{"hidden_columns": []}"#), ["Items", "Run count"]);
+        // Switched on by the user since.
+        let shown = r#"{"hidden_columns": [], "knows_items": true, "knows_run_count": true}"#;
+        assert!(hidden(shown).is_empty());
+        assert_eq!(hidden("{}"), default_hidden());
     }
 }

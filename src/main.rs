@@ -1,8 +1,10 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use file_minnow::{
-    config, index,
+    config::{self, ConfigStore},
+    index,
     query::{self, SearchRequest, Sort},
+    run_counts::RunCounts,
     service::{self, Request, Runtime},
     store,
 };
@@ -162,9 +164,12 @@ fn main() -> Result<()> {
                 sort,
                 descending,
             };
+            let run_counts =
+                || RunCounts::load(RunCounts::path_for(&ConfigStore::for_data_dir(&dir).path));
             if efu {
                 // Every match, page by page.
                 let saved = if live { None } else { Some(store::load(&dir)?) };
+                let counts = (!live).then(run_counts);
                 let stdout = std::io::stdout();
                 let mut out = std::io::BufWriter::new(stdout.lock());
                 file_minnow::efu::write_header(&mut out)?;
@@ -172,7 +177,7 @@ fn main() -> Result<()> {
                 req.offset = 0;
                 loop {
                     let page = match &saved {
-                        Some(s) => query::search(s, &req, None, None)?,
+                        Some(s) => query::search(s, &req, None, counts.as_ref())?,
                         None => {
                             let r = service::request(&dir, &Request::Search(req.clone()))?;
                             if let Some(e) = r.error {
@@ -205,7 +210,7 @@ fn main() -> Result<()> {
                 if s.generation == 0 {
                     bail!("No index yet. Run: file-minnow index --root /your/folder");
                 }
-                query::search(&s, &req, None, None)?
+                query::search(&s, &req, None, Some(&run_counts()))?
             };
             if json {
                 println!("{}", serde_json::to_string_pretty(&response)?);

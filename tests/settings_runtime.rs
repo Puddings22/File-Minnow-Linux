@@ -1,6 +1,7 @@
 use file_minnow::{
     config::{ConfigStore, IndexConfig, RawPath, RootConfig, Schedule, Settings},
     index,
+    query::{SearchRequest, Sort},
     service::{self, Request, Runtime, Server},
     store,
 };
@@ -198,6 +199,56 @@ fn service_settings_watch_and_concurrent_search() {
     assert!(!file_minnow::store::socket_path(&dir, "search.sock").exists());
 }
 
+#[test]
+fn run_counts_follow_the_setting_and_can_be_cleared() {
+    let (_temp, root, dir, config, settings) = setup();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(root.join(name), b"x").unwrap();
+    }
+    let file = config.path.with_file_name("run_counts.json");
+    let runtime = Runtime::configured(settings, dir.clone(), config).unwrap();
+    wait(&runtime, |s, _| has(s, b"b.txt"));
+    let _server = Server::start(runtime.handle.clone(), &dir).unwrap();
+    let ask = |request: Request| {
+        let response = service::request(&dir, &request).unwrap();
+        assert!(response.error.is_none(), "{:?}", response.error);
+        response
+    };
+    let open = |name: &str| {
+        ask(Request::RecordRuns {
+            paths: vec![RawPath::new(&root.join(name))],
+        });
+    };
+    let most_used = || {
+        let request = SearchRequest {
+            query: "file:".into(),
+            sort: Sort::RunCount,
+            descending: true,
+            ..Default::default()
+        };
+        let found = ask(Request::Search(request)).search.unwrap();
+        (found.entries[0].name().to_vec(), found.counts)
+    };
+    open("a.txt");
+    open("a.txt");
+    open("b.txt");
+    assert_eq!(most_used(), (b"a.txt".to_vec(), vec![2, 1]));
+    // Turned off: nothing more is counted, what there is stays.
+    let mut settings = runtime.handle.settings();
+    settings.ui.run_counts_enabled = false;
+    runtime.handle.apply_settings(settings).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while runtime.handle.settings().ui.run_counts_enabled {
+        assert!(Instant::now() < deadline, "setting not applied");
+        thread::sleep(Duration::from_millis(10));
+    }
+    open("b.txt");
+    assert_eq!(most_used().1, [2, 1]);
+    assert!(fs::read_to_string(&file).unwrap().contains("a.txt"));
+    ask(Request::ClearRuns);
+    assert!(most_used().1.is_empty());
+    assert!(!fs::read_to_string(&file).unwrap().contains("a.txt"));
+}
 #[test]
 fn root_validation_preserves_offline_but_rejects_overlap() {
     let mut config = IndexConfig::from_roots(&[PathBuf::from("/media/offline")]);

@@ -183,10 +183,11 @@ pub enum Request {
     Watch {
         after: u64,
     },
-    /// Records files opened or launched through the app, one increment each.
+    /// Files opened through the application, for their run counts.
     RecordRuns {
         paths: Vec<crate::config::RawPath>,
     },
+    ClearRuns,
     Shutdown,
     Pulse,
 }
@@ -244,10 +245,8 @@ fn handle_client(mut stream: UnixStream, handle: &Handle) {
             Request::Watch { after } => {
                 handle.wait_for_change(after, Duration::from_secs(55));
             }
-            Request::RecordRuns { paths } => {
-                let paths: Vec<std::path::PathBuf> = paths.iter().map(|p| p.path()).collect();
-                handle.record_runs(&paths);
-            }
+            Request::RecordRuns { paths } => handle.record_runs(&paths),
+            Request::ClearRuns => handle.counts.clear(),
             Request::Shutdown => handle.shutdown(),
             Request::Pulse => handle.pulse(),
         }

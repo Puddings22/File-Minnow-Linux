@@ -60,7 +60,9 @@ Medians of 7 runs, returning the first 10,000 results:
 | `path:src main` | 60 | 38 ms | 39 ms |
 | `zzqqxxnotfound` | 0 | 10 ms | 10 ms |
 
-Sorting every entry of a 474,000-entry index by type takes 28 ms.
+Sorting every entry of a 474,000-entry index by type takes 28 ms. On a synthetic index
+of 1 million files, sorting by run count takes 19 ms with 5,000 counted files (by size:
+9 ms in the same run).
 
 Plain words scan the shared name buffer once, starting from the rarest byte of the term.
 `*.ext`-style wildcards become suffix checks, and path terms are evaluated once per

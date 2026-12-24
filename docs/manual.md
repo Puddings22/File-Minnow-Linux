@@ -16,8 +16,8 @@ while no window is open; the window attaches to it automatically.
 
 ## The window
 
-- **Columns.** Name, Path, Size, Modified, Type, Created and Items (the last two hidden
-  until you switch them on in the **View** menu). Click a header to sort and click again
+- **Columns.** Name, Path, Size, Modified, Type, Created, Items and Run count (the last
+  three hidden until you switch them on in the **View** menu). Click a header to sort and click again
   to reverse. Names sort naturally, as file managers do: case and accents do not matter
   and numbers sort by value (`IMG_2` before `IMG_10`). Type sorting puts folders first,
   then groups files by extension. Folders show the total size of the indexed files inside
@@ -26,6 +26,12 @@ while no window is open; the window attaches to it automatically.
   filesystem (ext4, Btrfs and XFS record it; some network and FUSE filesystems do not,
   and the cell stays empty). Column widths, visibility, sort order, window size and
   position are remembered.
+- **Run count.** How often you opened a file or folder from File Minnow, with Enter, a
+  double-click, Open or Open With; sort by it to find what you use most. Unlike in
+  Everything, there is no search function for it. Files opened by other programs, and
+  folders opened to show a file in them, are not counted. Counts belong to a path, so a
+  renamed or moved file starts again, and the 5,000 most recently opened are kept.
+  **Search → Clear Run Counts** forgets them, and **Options → Search** turns counting off.
 - **Highlighting.** The parts of a name that matched your search are shown in bold.
 - **Type filter.** The drop-down beside the search box limits results to Audio,
   Compressed, Document, Folder, Picture or Video, followed by your own filters from
@@ -194,7 +200,8 @@ Cancel discards them.
 - **Filters.** Your own entries for the drop-down beside the search box: a name and a
   search (for example `ext:psd;xcf` or `dm:today pic:`).
 - **Bookmarks.** The saved searches of the Bookmarks menu.
-- **Search.** Search-as-you-type delay, the search history, **Show no results until you
+- **Search.** Search-as-you-type delay, the search history, counting how often files are
+  opened (see **Run count** above), **Show no results until you
   type a search** (with an empty search box the list stays empty; choosing a type filter
   still shows results), and **Start with an empty search each time the window opens**
   (on by default). Turn it off to keep the last search, selected, so typing replaces it.
@@ -204,7 +211,9 @@ Cancel discards them.
   If nothing happens, your desktop already uses that combination. On Cinnamon, check
   System Settings → Keyboard → Shortcuts.
 - **Interface.** Start at login (adds File Minnow to your desktop's startup applications,
-  starting in the tray), tray icon, close-to-tray, start hidden and theme. Below them,
+  starting in the tray), tray icon, close-to-tray, start hidden and theme. Started hidden,
+  the window waits for the panel's tray to load; if there is none after 30 seconds, it is
+  shown. Below them,
   **Search Here with File Minnow** can be added to (or removed from) the folder menu of
   each installed file manager, for your account only: GNOME Files (Nautilus), Nemo,
   Caja, Thunar and Dolphin. Thunar keeps your other custom actions. Thunar and Dolphin
@@ -294,8 +303,8 @@ file-minnow paths
 
 `quit` closes the window and the indexer it owns; an independently started daemon keeps
 running (`stop` stops it). `--data-dir /path` keeps a separate index and settings.
-Search supports `--sort name|path|size|modified|type|created|items`, `--descending`,
-`--offset`, `--limit`, `--json`, `--null` and `--efu`; NUL-delimited output is safe for any
+Search supports `--sort name|path|size|modified|type|created|items|run-count`,
+`--descending`, `--offset`, `--limit`, `--json`, `--null` and `--efu`; NUL-delimited output is safe for any
 file name. `file-minnow changes` prints the Recent Changes history (`--since 30m`, `12h`,
 `7d` or `2w`; `--json`). `file-minnow paths` prints where the index, settings and sockets
 are.
@@ -303,7 +312,8 @@ are.
 ## Files and recovery
 
 Preferences and window state: `$XDG_CONFIG_HOME/file-minnow/` (usually
-`~/.config/file-minnow/settings.json` and `window.json`). Index:
+`~/.config/file-minnow/settings.json` and `window.json`), with the search history
+(`history.json`) and run counts (`run_counts.json`), readable only by you. Index:
 `$XDG_CACHE_HOME/file-minnow` (usually `~/.cache/file-minnow`), with the Recent Changes
 history (`journal.log`, 30 days) and what file lists were last read (`lists.json`).
 Thumbnails go to the shared cache, `~/.cache/thumbnails`. A custom `--data-dir` holds all

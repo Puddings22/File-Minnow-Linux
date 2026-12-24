@@ -1489,8 +1489,8 @@ pub enum Sort {
     Created,
     /// The number of entries inside a folder.
     Items,
-    /// Times the file was opened or launched through File Minnow. Needs the
-    /// run counts; without them every result compares equal (name order).
+    /// How often the file was opened through File Minnow. Without the run
+    /// counts all results are equal and stay in path order.
     RunCount,
 }
 /// The extension of a file name (after the last dot; none for `.hidden`).
@@ -1525,9 +1525,9 @@ pub struct SearchResponse {
     pub total: usize,
     pub generation: u64,
     pub elapsed_ms: f64,
-    /// Run counts aligned with `entries`, from the service's counter store;
-    /// empty when the search was run without one.
-    #[serde(default)]
+    /// Run counts of `entries`, in the same order; empty when nothing is
+    /// counted or the search ran without the counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub counts: Vec<u32>,
 }
 pub fn search(
@@ -1551,11 +1551,6 @@ pub fn search(
     };
     let wanted = |i: usize| bits.as_ref().is_none_or(|b| b.get(i));
     let total = bits.as_ref().map_or(table.len(), Bits::count);
-    // Keyed by raw path bytes so neither the comparator nor the page build
-    // converts index paths. Cloning the (small) counter store once per query
-    // keeps the sort free of repeated locking.
-    let counts_map: std::collections::HashMap<Vec<u8>, u32> =
-        run_counts.map_or_else(std::collections::HashMap::new, |c| c.snapshot());
     let page: Vec<u32> = if total <= request.offset || limit == 0 {
         Vec::new()
     } else {
@@ -1638,59 +1633,32 @@ pub fn search(
                 hits.into_iter().skip(request.offset).take(limit).collect()
             }
             Sort::RunCount => {
-                let mut hits: Vec<u32> = match &bits {
-                    Some(bits) => bits.ones_iter().map(|i| i as u32).collect(),
-                    None => (0..table.len() as u32).collect(),
+                // Only the counted files need ordering; all others are zero
+                // and follow in row (path) order.
+                let mut counted = run_counts.map_or_else(Vec::new, |c| c.rows(table));
+                counted.retain(|(row, _)| wanted(*row as usize));
+                let rows: std::collections::HashSet<u32> =
+                    counted.iter().map(|(row, _)| *row).collect();
+                counted.sort_unstable_by_key(|(row, count)| (*count, *row));
+                let counted = counted.into_iter().map(|(row, _)| row);
+                let never =
+                    (0..table.len() as u32).filter(|i| wanted(*i as usize) && !rows.contains(i));
+                let order: &mut dyn Iterator<Item = u32> = if request.descending {
+                    &mut counted.rev().chain(never.rev())
+                } else {
+                    &mut never.chain(counted)
                 };
-                // The counter is not in the index, so pay one path lookup per
-                // match up front; comparisons then touch only the small
-                // counter table. Without counts everything is zero and the
-                // row order (path order) decides, like an empty column.
-                let count: std::collections::HashMap<u32, u32> = hits
-                    .iter()
-                    .filter_map(|i| counts_map.get(&table.path(*i as usize)).map(|c| (*i, *c)))
-                    .collect();
-                let compare = |a: &u32, b: &u32| {
-                    let order = count
-                        .get(a)
-                        .copied()
-                        .unwrap_or(0)
-                        .cmp(&count.get(b).copied().unwrap_or(0))
-                        .then(a.cmp(b));
-                    if request.descending {
-                        order.reverse()
-                    } else {
-                        order
-                    }
-                };
-                let needed = request.offset.saturating_add(limit).min(total);
-                if needed < hits.len() {
-                    hits.select_nth_unstable_by(needed, compare);
-                    hits.truncate(needed);
-                }
-                hits.sort_unstable_by(compare);
-                hits.into_iter().skip(request.offset).take(limit).collect()
+                order.skip(request.offset).take(limit).collect()
             }
         }
     };
-    let counts: Vec<u32> = if counts_map.is_empty() {
-        Vec::new()
-    } else {
-        page.iter()
-            .map(|i| {
-                counts_map
-                    .get(&table.path(*i as usize))
-                    .copied()
-                    .unwrap_or(0)
-            })
-            .collect()
-    };
+    let entries: Vec<Entry> = page.into_iter().map(|i| table.entry(i as usize)).collect();
     Ok(SearchResponse {
-        entries: page.into_iter().map(|i| table.entry(i as usize)).collect(),
+        counts: run_counts.map_or_else(Vec::new, |c| c.of(&entries)),
+        entries,
         total,
         generation: snapshot.generation,
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.,
-        counts,
     })
 }
 
